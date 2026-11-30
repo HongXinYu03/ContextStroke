@@ -11,11 +11,14 @@ from contextstroke.algorithm import scene as scene_module
 from contextstroke.algorithm.scene import (
     add_layer,
     delete_layer,
+    delete_scene,
     ensure_blocks_scene,
     export_scene_zip,
     import_scene_zip,
+    list_scenes,
     load_scene,
     merge_layers,
+    rename_scene,
     update_layer,
 )
 from contextstroke.algorithm.solve import solve
@@ -169,3 +172,47 @@ def test_layer_routes_do_not_touch_the_workspace_scene(monkeypatch):
     deleted = client.delete(f"/api/scenes/blocks/layers/{created['id']}")
     assert deleted.status_code == 200
     assert created["id"] not in {layer["id"] for layer in deleted.json()["layers"]}
+
+
+def test_rename_and_delete_scene_sync_folder():
+    tmp_path = _workspace()
+    ensure_blocks_scene(tmp_path)
+
+    renamed = rename_scene("blocks", "客厅场景", root=tmp_path)
+    assert renamed["id"] == "客厅场景"
+    assert renamed["name"] == "客厅场景"
+    assert (tmp_path / "客厅场景" / "manifest.json").is_file()
+    assert not (tmp_path / "blocks").exists()
+    assert [item["id"] for item in list_scenes(tmp_path)] == ["客厅场景"]
+
+    # Case-only rename on ASCII folder works without false collision.
+    ascii_renamed = rename_scene("客厅场景", "room_a", root=tmp_path)
+    assert ascii_renamed["id"] == "room_a"
+    case_renamed = rename_scene("room_a", "Room_A", root=tmp_path)
+    assert case_renamed["id"] == "Room_A"
+    assert case_renamed["name"] == "Room_A"
+
+    # Duplicate target name raises ValueError.
+    ensure_blocks_scene(tmp_path)
+    try:
+        rename_scene("blocks", "Room_A", root=tmp_path)
+        assert False, "expected ValueError on duplicate folder"
+    except ValueError:
+        pass
+
+    # Empty or invalid name raises ValueError.
+    for bad in ("", "   ", "///", "CON"):
+        try:
+            rename_scene("blocks", bad, root=tmp_path)
+            assert False, f"expected ValueError for {bad!r}"
+        except ValueError:
+            pass
+
+    # Delete removes folder and does not resurrect blocks.
+    removed = delete_scene("blocks", root=tmp_path)
+    assert removed == {"deleted": "blocks"}
+    assert not (tmp_path / "blocks").exists()
+    assert [item["id"] for item in list_scenes(tmp_path)] == ["Room_A"]
+
+    delete_scene("Room_A", root=tmp_path)
+    assert list_scenes(tmp_path) == []

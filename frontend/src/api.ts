@@ -275,7 +275,7 @@ function mapSceneGraph(raw: RawSceneGraph): SceneGraph {
 }
 
 export async function fetchScene(id: string): Promise<SceneDetail> {
-  return mapScene(await request<RawScene>(`/api/scenes/${id}`))
+  return mapScene(await request<RawScene>(`/api/scenes/${encodeURIComponent(id)}`))
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -290,7 +290,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 export async function addLayer(sceneId: string, file: File, depth: number): Promise<SceneDetail> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   return mapScene(
-    await request<RawScene>(`/api/scenes/${sceneId}/layers`, {
+    await request<RawScene>(`/api/scenes/${encodeURIComponent(sceneId)}/layers`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: file.name, image_base64: bytesToBase64(bytes), depth }),
@@ -299,12 +299,17 @@ export async function addLayer(sceneId: string, file: File, depth: number): Prom
 }
 
 export async function deleteLayer(sceneId: string, layerId: string): Promise<SceneDetail> {
-  return mapScene(await request<RawScene>(`/api/scenes/${sceneId}/layers/${encodeURIComponent(layerId)}`, { method: 'DELETE' }))
+  return mapScene(
+    await request<RawScene>(
+      `/api/scenes/${encodeURIComponent(sceneId)}/layers/${encodeURIComponent(layerId)}`,
+      { method: 'DELETE' },
+    ),
+  )
 }
 
 export async function mergeLayers(sceneId: string, ids: [string, string], depth: number): Promise<SceneDetail> {
   return mapScene(
-    await request<RawScene>(`/api/scenes/${sceneId}/layers/merge`, {
+    await request<RawScene>(`/api/scenes/${encodeURIComponent(sceneId)}/layers/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids, depth }),
@@ -318,17 +323,20 @@ export async function updateLayer(
   body: { x?: number; y?: number; scale?: number; background?: boolean },
 ): Promise<SceneDetail> {
   return mapScene(
-    await request<RawScene>(`/api/scenes/${sceneId}/layers/${encodeURIComponent(layerId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
+    await request<RawScene>(
+      `/api/scenes/${encodeURIComponent(sceneId)}/layers/${encodeURIComponent(layerId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    ),
   )
 }
 
 export async function syncSceneDepths(sceneId: string, depths: Record<string, number>): Promise<SceneDetail> {
   return mapScene(
-    await request<RawScene>(`/api/scenes/${sceneId}/depths`, {
+    await request<RawScene>(`/api/scenes/${encodeURIComponent(sceneId)}/depths`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ depths }),
@@ -339,7 +347,7 @@ export async function syncSceneDepths(sceneId: string, depths: Record<string, nu
 export async function exportScene(sceneId: string, depths: Record<string, number>): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/scenes/${sceneId}/export`, {
+    response = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ depths }),
@@ -422,7 +430,7 @@ export async function annotateInstance(
 
 export async function updateSceneMeta(
   sceneId: string,
-  body: { meters_per_pixel: number | null },
+  body: { name?: string; meters_per_pixel?: number | null },
 ): Promise<SceneDetail> {
   return mapScene(
     await request<RawScene>(`/api/scenes/${encodeURIComponent(sceneId)}`, {
@@ -431,4 +439,14 @@ export async function updateSceneMeta(
       body: JSON.stringify(body),
     }),
   )
+}
+
+export async function renameScene(sceneId: string, name: string): Promise<SceneDetail> {
+  return updateSceneMeta(sceneId, { name })
+}
+
+export async function deleteScene(sceneId: string): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(`/api/scenes/${encodeURIComponent(sceneId)}`, {
+    method: 'DELETE',
+  })
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import quote
 import json
 
 import numpy as np
@@ -15,10 +16,25 @@ from .model import Layer, Scene
 from .util import MAX_METERS_PER_PIXEL, pin_background_layers, read_instance_notes, read_metric, read_scale
 
 
+def _scene_folder(scene_id: str, root: Path) -> Path:
+    if not paths.is_safe_scene_id(scene_id):
+        raise FileNotFoundError(scene_id)
+    folder = (root / scene_id).resolve()
+    if folder.parent != root.resolve():
+        raise FileNotFoundError(scene_id)
+    return folder
+
+
 def list_scenes(root: Path | None = None) -> list[dict[str, str]]:
-    root = ensure_blocks_scene(root).parent
+    root = paths.scenes_root() if root is None else root
+    if not root.exists():
+        ensure_blocks_scene(root)
     scenes = []
+    if not root.is_dir():
+        return scenes
     for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+        if not paths.is_safe_scene_id(folder.name):
+            continue
         manifest_path = folder / "manifest.json"
         if not manifest_path.is_file():
             continue
@@ -29,10 +45,9 @@ def list_scenes(root: Path | None = None) -> list[dict[str, str]]:
 
 def load_scene(scene_id: str, root: Path | None = None) -> Scene:
     root = paths.scenes_root() if root is None else root
-    ensure_blocks_scene(root)
-    if not paths.SAFE_NAME.fullmatch(scene_id):
-        raise FileNotFoundError(scene_id)
-    folder = root / scene_id
+    if not root.exists() and scene_id == "blocks":
+        ensure_blocks_scene(root)
+    folder = _scene_folder(scene_id, root)
     manifest_path = folder / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(scene_id)
@@ -47,7 +62,8 @@ def load_scene(scene_id: str, root: Path | None = None) -> Scene:
         path = folder / filename
         if not path.is_file():
             raise FileNotFoundError(filename)
-        image = Image.open(path).convert("RGBA")
+        with Image.open(path) as opened:
+            image = opened.convert("RGBA")
         alpha = np.asarray(image)[:, :, 3]
         layers.append(
             Layer(
@@ -76,6 +92,7 @@ def load_scene(scene_id: str, root: Path | None = None) -> Scene:
 
 def scene_manifest(scene_id: str, root: Path | None = None) -> dict:
     scene = load_scene(scene_id, root)
+    encoded_scene = quote(scene.id, safe="")
     return {
         "id": scene.id,
         "name": scene.name,
@@ -96,7 +113,7 @@ def scene_manifest(scene_id: str, root: Path | None = None) -> dict:
                 "pixel_height": int(layer.mask.shape[0]),
                 "display_width": int(round(layer.mask.shape[1] * layer.scale)),
                 "display_height": int(round(layer.mask.shape[0] * layer.scale)),
-                "image_url": f"/api/scenes/{scene.id}/files/{layer.file}",
+                "image_url": f"/api/scenes/{encoded_scene}/files/{quote(layer.file, safe='')}",
             }
             for layer in scene.layers
         ],
@@ -117,10 +134,9 @@ def apply_depths(scene: Scene, depths: dict[str, int] | None) -> Scene:
 
 def load_manifest(scene_id: str, root: Path | None) -> tuple[Path, dict]:
     root = paths.scenes_root() if root is None else root
-    ensure_blocks_scene(root)
-    if not paths.SAFE_NAME.fullmatch(scene_id):
-        raise FileNotFoundError(scene_id)
-    folder = root / scene_id
+    if not root.exists() and scene_id == "blocks":
+        ensure_blocks_scene(root)
+    folder = _scene_folder(scene_id, root)
     manifest_path = folder / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(scene_id)
@@ -136,9 +152,10 @@ def save_manifest(folder: Path, data: dict) -> None:
 
 def layer_file(scene_id: str, filename: str, root: Path | None = None) -> Path:
     root = paths.scenes_root() if root is None else root
-    if not paths.SAFE_NAME.fullmatch(scene_id) or not paths.SAFE_NAME.fullmatch(filename):
+    if not paths.is_safe_scene_id(scene_id) or not paths.SAFE_NAME.fullmatch(filename):
         raise FileNotFoundError(filename)
-    path = (root / scene_id / filename).resolve()
-    if path.parent != (root / scene_id).resolve() or not path.is_file():
+    folder = _scene_folder(scene_id, root)
+    path = (folder / filename).resolve()
+    if path.parent != folder or not path.is_file():
         raise FileNotFoundError(filename)
     return path

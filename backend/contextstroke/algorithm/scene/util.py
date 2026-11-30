@@ -8,6 +8,7 @@ import re
 
 from PIL import Image
 
+from . import paths
 from .model import InstanceNote, Layer
 
 
@@ -166,10 +167,22 @@ def composite_at(base: Image.Image, sprite: Image.Image, x: int, y: int) -> None
     base.paste(region, (x, y))
 
 
+def scene_folder_name(name: str) -> str:
+    """Convert a user-provided scene name into a safe cross-platform folder name."""
+    cleaned = " ".join(name.split()).strip()
+    if not cleaned:
+        raise ValueError("场景名称不能为空")
+    folder = re.sub(r"[^\w.-]+", "_", cleaned, flags=re.UNICODE).strip("._")[:40]
+    if not folder or not paths.is_safe_scene_id(folder):
+        raise ValueError("场景名称包含无效字符或系统保留字")
+    return folder
+
+
 def unique_scene_id(root, seed: str) -> str:
-    base = re.sub(r"[^A-Za-z0-9._-]", "", seed).strip(".-_")[:32] or "scene"
-    if not base[0].isalnum():
-        base = f"s-{base}"
+    try:
+        base = scene_folder_name(seed)[:32]
+    except ValueError:
+        base = "scene"
     candidate = base
     number = 2
     while (root / candidate).exists():

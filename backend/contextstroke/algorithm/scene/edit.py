@@ -5,6 +5,8 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 import math
+import shutil
+import uuid
 
 from PIL import Image
 
@@ -23,6 +25,7 @@ from .util import (
     read_instance_notes,
     read_metric,
     read_scale,
+    scene_folder_name,
     unique_token,
 )
 
@@ -100,9 +103,9 @@ def update_layer(
         target["x"] = int(target.get("x", 0)) if x is None else int(x)
         target["y"] = int(target.get("y", 0)) if y is None else int(y)
         path = folder / str(target["file"])
-        image = Image.open(path)
-        data["width"] = max(int(data["width"]), image.width)
-        data["height"] = max(int(data["height"]), image.height)
+        with Image.open(path) as image:
+            data["width"] = max(int(data["width"]), image.width)
+            data["height"] = max(int(data["height"]), image.height)
         if x is None:
             target["x"] = 0
         if y is None:
@@ -161,7 +164,8 @@ def merge_layers(
         raise ValueError("背景图层不能合并")
     nearer_first = sorted((left, right), key=lambda item: int(item["depth"]), reverse=True)
     for item in nearer_first:
-        sprite = Image.open(folder / str(item["file"])).convert("RGBA")
+        with Image.open(folder / str(item["file"])) as opened:
+            sprite = opened.convert("RGBA")
         scale = read_scale(item)
         if abs(scale - 1.0) > 1e-6:
             width_px = max(1, int(round(sprite.width * scale)))
@@ -295,9 +299,54 @@ def annotate_instance(
     save_manifest(folder, data)
 
 
+def rename_scene(scene_id: str, name: str, *, root: Path | None = None) -> dict:
+    """Rename a scene and its backing folder on disk."""
+    folder, data = load_manifest(scene_id, root)
+    cleaned = " ".join(str(name).split()).strip()[:40].strip()
+    if not cleaned:
+        raise ValueError("场景名称不能为空")
+    new_id = scene_folder_name(cleaned)
+    base_root = folder.parent
+    target = base_root / new_id
+    if target.resolve().parent != base_root.resolve():
+        raise ValueError("场景名称无效")
+
+    if new_id != scene_id:
+        same_dir = target.exists() and target.resolve() == folder.resolve()
+        if target.exists() and not same_dir:
+            raise ValueError(f"已存在同名场景：{new_id}")
+        try:
+            if same_dir:
+                temp_folder = base_root / f".rename-{uuid.uuid4().hex}"
+                folder.rename(temp_folder)
+                temp_folder.rename(target)
+            else:
+                folder.rename(target)
+        except OSError as error:
+            raise ValueError("无法重命名场景文件夹，请确认文件未被其他程序占用") from error
+        folder = target
+
+    data["id"] = new_id
+    data["name"] = cleaned
+    data.pop("generator", None)
+    save_manifest(folder, data)
+    return scene_manifest(new_id, root)
+
+
+def delete_scene(scene_id: str, *, root: Path | None = None) -> dict[str, str]:
+    """Delete a scene folder and all of its layer files from disk."""
+    folder, _ = load_manifest(scene_id, root)
+    try:
+        shutil.rmtree(folder)
+    except OSError as error:
+        raise ValueError("无法删除场景文件夹，请确认文件未被其他程序占用") from error
+    return {"deleted": scene_id}
+
+
 def update_scene_meta(
     scene_id: str,
     *,
+    name=UNSET,
     meters_per_pixel=UNSET,
     root: Path | None = None,
 ) -> dict:
@@ -311,5 +360,9 @@ def update_scene_meta(
             if parsed is None:
                 raise ValueError("米 / 像素必须在 0 到 10 之间")
             data["meters_per_pixel"] = parsed
-    save_manifest(folder, data)
+        save_manifest(folder, data)
+    if name is not UNSET:
+        if name is None:
+            raise ValueError("场景名称不能为空")
+        return rename_scene(scene_id, str(name), root=root)
     return scene_manifest(scene_id, root)

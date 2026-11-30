@@ -1,6 +1,7 @@
 import io
 import shutil
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi.testclient import TestClient
 
@@ -95,3 +96,27 @@ def test_blocks_scene_and_cross_layer_stroke(monkeypatch):
     body = imported.json()
     assert body["name"] == "分享客厅"
     assert {layer["id"]: layer["depth"] for layer in body["layers"]}["plant"] == 2
+
+    # Rename imported scene (syncing folder name) and verify assets load via new URL.
+    old_id = body["id"]
+    renamed = client.patch(f"/api/scenes/{quote(old_id, safe='')}", json={"name": "新客厅 01"})
+    assert renamed.status_code == 200
+    renamed_body = renamed.json()
+    assert renamed_body["id"] == "新客厅_01"
+    assert renamed_body["name"] == "新客厅 01"
+    assert (tmp_path / "新客厅_01" / "manifest.json").is_file()
+    assert not (tmp_path / old_id).exists()
+    plant_url = next(layer["image_url"] for layer in renamed_body["layers"] if layer["id"] == "plant")
+    assert client.get(plant_url).status_code == 200
+
+    # Duplicate rename fails with 400.
+    dup = client.patch(f"/api/scenes/{quote('新客厅_01', safe='')}", json={"name": "blocks"})
+    assert dup.status_code == 400
+
+    # Delete renamed scene and confirm 404 afterwards.
+    deleted = client.delete(f"/api/scenes/{quote('新客厅_01', safe='')}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": "新客厅_01"}
+    assert not (tmp_path / "新客厅_01").exists()
+    assert client.get(f"/api/scenes/{quote('新客厅_01', safe='')}").status_code == 404
+    assert client.delete("/api/scenes/missing").status_code == 404

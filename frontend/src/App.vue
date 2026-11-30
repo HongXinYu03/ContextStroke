@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   addLayer,
   annotateInstance,
   deleteLayer,
+  deleteScene,
   exportScene,
   fetchScene,
   fetchSceneGraph,
   fetchScenes,
   importScene,
   mergeLayers,
+  renameScene,
   solveStroke,
   syncSceneDepths,
   updateLayer,
@@ -63,6 +65,12 @@ const graphEdgeFilter = ref<GraphEdgeFilter>('all')
 const activeNodeId = ref<string | null>(null)
 const hoverNodeId = ref<string | null>(null)
 const hoverEdgeId = ref<string | null>(null)
+const renameDialogOpen = ref(false)
+const renameInputValue = ref('')
+const renameInputRef = ref<HTMLInputElement | null>(null)
+const renameError = ref('')
+const deleteDialogOpen = ref(false)
+const deleteError = ref('')
 
 function setBandColor(label: string, hex: string) {
   bandColors.value = { ...bandColors.value, [label]: hex.toLowerCase() }
@@ -75,6 +83,21 @@ let graphTimer: ReturnType<typeof setTimeout> | null = null
 let transformTimer: ReturnType<typeof setTimeout> | null = null
 let transformToken = 0
 let depthTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearPendingTimers() {
+  if (graphTimer) {
+    clearTimeout(graphTimer)
+    graphTimer = null
+  }
+  if (transformTimer) {
+    clearTimeout(transformTimer)
+    transformTimer = null
+  }
+  if (depthTimer) {
+    clearTimeout(depthTimer)
+    depthTimer = null
+  }
+}
 
 function setWorkspaceView(next: WorkspaceView) {
   workspaceView.value = next
@@ -225,7 +248,9 @@ async function solveCurrent() {
 }
 
 async function loadScene(id: string) {
+  clearPendingTimers()
   token += 1
+  graphToken += 1
   loading.value = true
   error.value = ''
   stroke.value = []
@@ -236,12 +261,115 @@ async function loadScene(id: string) {
   hoverNodeId.value = null
   hoverEdgeId.value = null
   inkGeneration.value += 1
-  const next = await fetchScene(id)
-  scene.value = next
-  layers.value = next.layers
-  activeLayerId.value = next.layers[0]?.id ?? null
-  loading.value = false
-  void refreshGraph()
+  try {
+    const next = await fetchScene(id)
+    scene.value = next
+    layers.value = next.layers
+    activeLayerId.value = next.layers[0]?.id ?? null
+    loading.value = false
+    void refreshGraph()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '场景加载失败'
+    loading.value = false
+  }
+}
+
+function openRenameDialog() {
+  if (!scene.value || layerBusy.value || loading.value) return
+  renameInputValue.value = scene.value.name
+  renameError.value = ''
+  renameDialogOpen.value = true
+  void nextTick(() => {
+    renameInputRef.value?.focus()
+    renameInputRef.value?.select()
+  })
+}
+
+function closeRenameDialog() {
+  if (layerBusy.value) return
+  renameDialogOpen.value = false
+  renameError.value = ''
+}
+
+async function confirmRenameScene() {
+  const current = scene.value
+  if (!current || layerBusy.value) return
+  const nextName = renameInputValue.value.trim()
+  if (!nextName) {
+    renameError.value = '场景名称不能为空'
+    return
+  }
+  layerBusy.value = true
+  renameError.value = ''
+  error.value = ''
+  try {
+    if (depthTimer) {
+      clearTimeout(depthTimer)
+      depthTimer = null
+      await syncSceneDepths(current.id, currentDepths())
+    }
+    clearPendingTimers()
+    const renamed = await renameScene(current.id, nextName)
+    applyScene(renamed)
+    scenes.value = await fetchScenes()
+    renameDialogOpen.value = false
+  } catch (reason) {
+    renameError.value = reason instanceof Error ? reason.message : '场景重命名失败'
+  } finally {
+    layerBusy.value = false
+  }
+}
+
+function openDeleteDialog() {
+  if (!scene.value || layerBusy.value || loading.value) return
+  deleteError.value = ''
+  deleteDialogOpen.value = true
+}
+
+function closeDeleteDialog() {
+  if (layerBusy.value) return
+  deleteDialogOpen.value = false
+  deleteError.value = ''
+}
+
+async function confirmDeleteScene() {
+  const current = scene.value
+  if (!current || layerBusy.value) return
+  layerBusy.value = true
+  deleteError.value = ''
+  error.value = ''
+  const previousIndex = scenes.value.findIndex((item) => item.id === current.id)
+  try {
+    clearPendingTimers()
+    token += 1
+    graphToken += 1
+    await deleteScene(current.id)
+    deleteDialogOpen.value = false
+    const remaining = await fetchScenes()
+    scenes.value = remaining
+    if (remaining.length === 0) {
+      scene.value = null
+      layers.value = []
+      activeLayerId.value = null
+      stroke.value = []
+      result.value = null
+      selectedTrackId.value = null
+      graph.value = null
+      activeNodeId.value = null
+      hoverNodeId.value = null
+      hoverEdgeId.value = null
+      inkGeneration.value += 1
+      error.value = '当前没有可用场景，可点击右上角「导入场景」导入。'
+    } else {
+      const nextIndex = Math.min(Math.max(previousIndex, 0), remaining.length - 1)
+      const nextScene = remaining[nextIndex] ?? remaining[0]
+      if (nextScene) await loadScene(nextScene.id)
+    }
+  } catch (reason) {
+    deleteError.value = reason instanceof Error ? reason.message : '删除场景失败'
+  } finally {
+    layerBusy.value = false
+  }
 }
 
 function keepLocalFields(next: SceneDetail): LayerModel[] {
@@ -513,10 +641,10 @@ watch(depthSignature, (value, previous) => {
         :class="{ active: showGraph }"
         :aria-pressed="showGraph"
         :disabled="!scene"
-        :title="showGraph ? '隐藏 3D 视口中的场景图叠加' : '在 3D 视口中叠加场景图'"
+        :title="showGraph ? '隐藏 3D 画布上的场景图' : '在 3D 画布上显示场景图'"
         @click="showGraph = !showGraph"
       >
-        {{ showGraph ? '隐藏图叠加' : '显示图叠加' }}
+        {{ showGraph ? '隐藏场景图' : '显示场景图' }}
       </button>
       <div class="modes view-switch" role="group" aria-label="工作区视图">
         <button
@@ -555,6 +683,23 @@ watch(depthSignature, (value, previous) => {
             <option v-for="item in scenes" :key="item.id" :value="item.id">{{ item.name }}</option>
           </select>
         </label>
+        <button
+          type="button"
+          :disabled="!scene || layerBusy || loading"
+          title="重命名当前场景（同步修改后端文件夹名称）"
+          @click="openRenameDialog"
+        >
+          重命名
+        </button>
+        <button
+          type="button"
+          class="danger-btn"
+          :disabled="!scene || layerBusy || loading"
+          title="删除当前场景及后端文件夹"
+          @click="openDeleteDialog"
+        >
+          删除
+        </button>
         <button type="button" :disabled="!scene || layerBusy" @click="onExportScene">导出场景</button>
         <div class="png-export">
           <button
@@ -714,6 +859,59 @@ watch(depthSignature, (value, previous) => {
         />
       </div>
     </main>
+
+    <div v-if="renameDialogOpen" class="modal-backdrop" @click.self="closeRenameDialog">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rename-scene-title">
+        <h3 id="rename-scene-title" class="modal-title">重命名场景</h3>
+        <p class="modal-desc">修改后将同步重命名后端场景文件夹（当前文件夹：<code>{{ scene?.id }}</code>）。</p>
+        <input
+          ref="renameInputRef"
+          v-model="renameInputValue"
+          type="text"
+          class="modal-input"
+          maxlength="40"
+          placeholder="输入新的场景名称"
+          :disabled="layerBusy"
+          @keydown.enter="confirmRenameScene"
+          @keydown.escape="closeRenameDialog"
+        />
+        <p v-if="renameError" class="modal-error">{{ renameError }}</p>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeRenameDialog">取消</button>
+          <button
+            type="button"
+            class="modal-btn primary"
+            :disabled="layerBusy || !renameInputValue.trim()"
+            @click="confirmRenameScene"
+          >
+            {{ layerBusy ? '保存中…' : '确认重命名' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="deleteDialogOpen" class="modal-backdrop" @click.self="closeDeleteDialog">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-scene-title"
+        @keydown.escape="closeDeleteDialog"
+      >
+        <h3 id="delete-scene-title" class="modal-title">删除场景</h3>
+        <p class="modal-desc">
+          确定要删除场景「<strong>{{ scene?.name }}</strong>」（文件夹：<code>{{ scene?.id }}</code>）吗？
+          后端对应的场景文件夹及全部图层将被永久删除，无法恢复。
+        </p>
+        <p v-if="deleteError" class="modal-error">{{ deleteError }}</p>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeDeleteDialog">取消</button>
+          <button type="button" class="modal-btn danger" :disabled="layerBusy" @click="confirmDeleteScene">
+            {{ layerBusy ? '删除中…' : '确认删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -728,15 +926,17 @@ watch(depthSignature, (value, previous) => {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 16px;
-  height: 52px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 14px;
   border-bottom: 1px solid #2a2a2a;
   background: #171717;
 }
 .brand {
   font-weight: 680;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 .modes {
   display: flex;
@@ -753,15 +953,16 @@ watch(depthSignature, (value, previous) => {
   cursor: pointer;
 }
 .modes button {
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
+  white-space: nowrap;
 }
 .modes button.active {
   background: #f0a202;
   color: #1a1a1a;
 }
 .border-toggle {
-  padding: 6px 12px;
+  padding: 6px 11px;
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   background: #2a2a2a;
@@ -769,6 +970,7 @@ watch(depthSignature, (value, previous) => {
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .border-toggle.active {
   border-color: #f0a202;
@@ -838,6 +1040,22 @@ watch(depthSignature, (value, previous) => {
 }
 .scene-tools button:hover:not(:disabled) {
   border-color: #f0a202;
+}
+.scene-tools button.danger-btn:hover:not(:disabled) {
+  border-color: #ff6b6b;
+  color: #ff8d8d;
+}
+.scene-tools button {
+  white-space: nowrap;
+}
+.scene-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.scene-picker select {
+  max-width: 150px;
 }
 .scene-tools button:disabled,
 .scene-picker select:disabled {
@@ -928,5 +1146,102 @@ watch(depthSignature, (value, previous) => {
 .right-tabs button.active .tab-badge {
   background: #3a2f14;
   color: #ffd166;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 62%);
+}
+.modal {
+  width: min(420px, calc(100vw - 32px));
+  padding: 18px 20px;
+  border: 1px solid #383838;
+  border-radius: 10px;
+  background: #1d1d1d;
+  color: #ececec;
+  box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
+}
+.modal-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.modal-desc {
+  margin: 0 0 12px;
+  color: #bdbdbd;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.modal-desc code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #2a2a2a;
+  color: #ffd166;
+  font-size: 12px;
+}
+.modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #444;
+  border-radius: 6px;
+  background: #131313;
+  color: #ececec;
+  font: inherit;
+  font-size: 13px;
+}
+.modal-input:focus {
+  outline: none;
+  border-color: #f0a202;
+}
+.modal-error {
+  margin: 8px 0 0;
+  color: #ff8d8d;
+  font-size: 12.5px;
+}
+.modal-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.modal-btn {
+  padding: 6px 14px;
+  border: 1px solid #3d3d3d;
+  border-radius: 6px;
+  background: #2a2a2a;
+  color: #ececec;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.modal-btn:hover:not(:disabled) {
+  border-color: #666;
+}
+.modal-btn.primary {
+  border-color: #f0a202;
+  background: #f0a202;
+  color: #181818;
+  font-weight: 600;
+}
+.modal-btn.primary:hover:not(:disabled) {
+  background: #ffba26;
+}
+.modal-btn.danger {
+  border-color: #d94848;
+  background: #c93b3b;
+  color: #ffffff;
+  font-weight: 600;
+}
+.modal-btn.danger:hover:not(:disabled) {
+  background: #e04848;
+}
+.modal-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

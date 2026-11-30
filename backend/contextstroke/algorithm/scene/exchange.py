@@ -73,7 +73,7 @@ def export_scene_zip(
         files.append((filename, path))
 
     temp = Path(tempfile.mkdtemp(prefix="contextstroke-export-"))
-    zip_path = temp / f"{scene_id}.zip"
+    zip_path = temp / f"{safe_download_stem(scene_id)}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps(payload, ensure_ascii=False, indent=2))
         for filename, path in files:
@@ -166,8 +166,8 @@ def import_scene_zip(
                 with archive.open(member) as source, target.open("wb") as output:
                     shutil.copyfileobj(source, output)
                 try:
-                    image = Image.open(target)
-                    image.verify()
+                    with Image.open(target) as image:
+                        image.verify()
                 except Exception as error:
                     raise ValueError(f"图层不是有效 PNG：{item['file']}") from error
                 stored_layers.append(item)

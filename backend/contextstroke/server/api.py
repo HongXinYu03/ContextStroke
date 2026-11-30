@@ -18,6 +18,7 @@ from contextstroke.algorithm.scene import (
     annotate_instance,
     apply_depths,
     delete_layer,
+    delete_scene,
     export_scene_zip,
     import_scene_zip,
     layer_file,
@@ -126,6 +127,7 @@ class InstanceRequest(GraphRequest):
 
 
 class SceneMetaRequest(BaseModel):
+    name: str | None = None
     meters_per_pixel: float | None = None
 
 
@@ -294,9 +296,23 @@ def patch_instance(scene_id: str, instance_id: str, body: InstanceRequest) -> di
 
 @app.patch("/api/scenes/{scene_id}")
 def patch_scene(scene_id: str, body: SceneMetaRequest) -> dict:
-    fields = {"meters_per_pixel": body.meters_per_pixel} if "meters_per_pixel" in body.model_fields_set else {}
+    fields = {
+        key: getattr(body, key)
+        for key in ("name", "meters_per_pixel")
+        if key in body.model_fields_set
+    }
     try:
         return update_scene_meta(scene_id, **fields)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="找不到场景") from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.delete("/api/scenes/{scene_id}")
+def remove_scene(scene_id: str) -> dict[str, str]:
+    try:
+        return delete_scene(scene_id)
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="找不到场景") from error
     except ValueError as error:

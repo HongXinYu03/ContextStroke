@@ -407,6 +407,10 @@ function syncGraph() {
   const graph = props.graph
   if (!scene || !renderer || !props.showGraph || !graph || graph.nodes.length === 0) {
     graphGroup.visible = false
+    if (lastHoveredNodeId !== null) {
+      lastHoveredNodeId = null
+      emit('hover-node', null)
+    }
     return
   }
   graphGroup.visible = true
