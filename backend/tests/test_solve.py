@@ -246,7 +246,7 @@ def test_contiguous_nested_stroke_keeps_narratives_separate():
 
 
 def test_front_subject_constrains_only_spans_it_participates_in():
-    """Sofa is disjoint from carpet+tea. One bridge keeps every on segment."""
+    """Sofa is disjoint from carpet+tea: each island keeps its own depth cuts without dropping the other."""
     sofa = _layer("sofa", "沙发", 3, 400, 300, (40, 20, 220, 110))
     carpet = _layer("carpet", "地毯", 2, 400, 300, (40, 160, 280, 110))
     table = _layer("table", "茶几", 1, 400, 300, (120, 90, 70, 120))
@@ -277,17 +277,20 @@ def test_front_subject_constrains_only_spans_it_participates_in():
                     found.append(segment)
         return found
 
-    # Disjoint islands share one bridge: each on region stays visible.
+    # Sofa island stays on sofa bands and is never constrained by table.
     sofa_segments = covering(80, 80)
-    carpet_only = covering(80, 200)
-    on_table = covering(160, 200)
-    assert sofa_segments and carpet_only and on_table
+    assert sofa_segments
     assert {segment["label"] for segment in sofa_segments} <= {"2-3", "3-4"}
     assert all("table" not in segment["layer_ids"] for segment in sofa_segments)
-    assert {segment["label"] for segment in carpet_only} <= {"1-2", "2-3"}
-    assert all(segment["layer_ids"] == ["carpet"] for segment in carpet_only)
-    assert {segment["label"] for segment in on_table} <= {"0-1", "1-2"}
-    assert all("table" in segment["layer_ids"] for segment in on_table)
+    # Carpet+tea island keeps both the carpet whole cut and the table per-span cut.
+    for point in ((80, 200), (160, 200)):
+        table_segments = [segment for segment in covering(*point) if "table" in segment["layer_ids"]]
+        carpet_segments = [segment for segment in covering(*point) if segment["layer_ids"] == ["carpet"]]
+        assert table_segments
+        assert {segment["label"] for segment in table_segments} <= {"0-1", "1-2"}
+        assert carpet_segments
+        assert {segment["label"] for segment in carpet_segments} <= {"1-2", "2-3"}
+    # Every candidate covers both disjoint islands (no half cuts).
     for track in result["tracks"]:
         assert any(
             segment["relation"] == "band"
@@ -519,3 +522,64 @@ def test_hollow_segment_belongs_to_the_hollow_cut():
             if segment["relation"] == "band"
         }
         assert labels <= {"0-1", "1-2"} or labels <= {"2-3", "3-4"}
+
+
+def test_disjoint_island_preserves_hollow_and_rear_cuts():
+    """Touching a disjoint island must not freeze an overlapping hollow stack to one bridge."""
+    white_table = _layer("white_table", "白色矮桌", 2, 500, 240, (20, 120, 80, 90))
+    sofa = _layer("sofa", "沙发", 6, 500, 240, (180, 80, 280, 120))
+    brown_table = _layer("brown_table", "棕色茶几", 4, 500, 240, (280, 100, 100, 100))
+    # U-shaped cutout inside brown tea table.
+    brown_table.mask[110:190, 315:345] = 0
+    scene = _scene([white_table, sofa, brown_table], 500, 240)
+
+    stroke = [(10, 180), (60, 160), (130, 40), (220, 145), (330, 145), (430, 145)]
+    result = solve(scene, stroke)
+    assert result["status"] == "ok"
+    summaries = {track["summary"] for track in result["tracks"]}
+
+    # Sofa whole cuts paired with white_table.
+    assert "空白 → 2-3 → 空白 → 5-6" in summaries
+    assert "空白 → 1-2 → 空白 → 5-6" in summaries
+    assert "空白 → 2-3 → 空白 → 6-7" in summaries
+    assert "空白 → 1-2 → 空白 → 6-7" in summaries
+
+    # Brown tea table front/behind and hollow-weaving cuts paired with white_table.
+    assert "空白 → 2-3 → 空白 → 3-4" in summaries
+    assert "空白 → 2-3 → 空白 → 4-5" in summaries
+    assert "空白 → 2-3 → 空白 → 3-4 → 4-5 → 3-4" in summaries
+    assert "空白 → 2-3 → 空白 → 4-5 → 3-4 → 4-5" in summaries
+    assert "空白 → 2-3 → 空白 → 3-4 → 4-5 → 3-4 → 4-5 → 3-4" in summaries
+
+    # Every track covers both islands and never mixes sofa and brown_table bands.
+    for track in result["tracks"]:
+        band_segments = [segment for segment in track["segments"] if segment["relation"] == "band"]
+        right_labels = {
+            segment["label"]
+            for segment in band_segments
+            if any(point["x"] >= 180 for point in segment["points"])
+        }
+        left_labels = {
+            segment["label"]
+            for segment in band_segments
+            if any(point["x"] <= 100 for point in segment["points"])
+        }
+        assert left_labels <= {"1-2", "2-3"} and left_labels
+        assert right_labels and (right_labels <= {"3-4", "4-5"} or right_labels <= {"5-6", "6-7"})
+
+
+def test_disjoint_island_with_large_depth_gap_still_produces_candidates():
+    """Depth gap >= 3 inside a second island must not collapse to zero tracks."""
+    white_table = _layer("white_table", "白色矮桌", 2, 500, 240, (20, 120, 80, 90))
+    sofa = _layer("sofa", "沙发", 6, 500, 240, (180, 80, 280, 120))
+    brown_table = _layer("brown_table", "棕色茶几", 3, 500, 240, (280, 100, 100, 100))
+    scene = _scene([white_table, sofa, brown_table], 500, 240)
+
+    stroke = [(60, 160), (130, 40), (220, 145), (330, 145), (430, 145)]
+    result = solve(scene, stroke)
+    assert result["status"] == "ok"
+    summaries = {track["summary"] for track in result["tracks"]}
+    assert "2-3 → 空白 → 2-3" in summaries
+    assert "2-3 → 空白 → 3-4" in summaries
+    assert "2-3 → 空白 → 5-6" in summaries
+    assert "2-3 → 空白 → 6-7" in summaries

@@ -1,6 +1,7 @@
 {
-  "id": "blocks",
-  "name": "色块场景",
+  "id": "living_room",
+  "name": "living room",
+  "format": "contextstroke-scene-v1",
   "width": 2253,
   "height": 1500,
   "layers": [
@@ -8,11 +9,11 @@
       "id": "Background",
       "name": "Background",
       "file": "Background.png",
-      "x": 76,
+      "x": 79,
       "y": 25,
+      "depth": 12,
       "scale": 0.9437,
-      "background": true,
-      "depth": 11
+      "background": true
     },
     {
       "id": "layer",
@@ -20,9 +21,9 @@
       "file": "layer.png",
       "x": 1239,
       "y": 291,
+      "depth": 11,
       "scale": 0.9437,
-      "background": false,
-      "depth": 10
+      "background": false
     },
     {
       "id": "layer-2",
@@ -30,19 +31,19 @@
       "file": "layer-2.png",
       "x": 1705,
       "y": 856,
+      "depth": 1,
       "scale": 1.0001,
-      "background": false,
-      "depth": 1
+      "background": false
     },
     {
       "id": "layer-3",
       "name": "拖鞋",
       "file": "layer-3.png",
-      "x": 962,
-      "y": 1280,
+      "x": 944,
+      "y": 1257,
+      "depth": 2,
       "scale": 0.7475,
-      "background": false,
-      "depth": 3
+      "background": false
     },
     {
       "id": "layer-4",
@@ -50,9 +51,9 @@
       "file": "layer-4.png",
       "x": 147,
       "y": 1055,
+      "depth": 3,
       "scale": 0.8399,
-      "background": false,
-      "depth": 2
+      "background": false
     },
     {
       "id": "layer-5",
@@ -60,9 +61,9 @@
       "file": "layer-5.png",
       "x": 876,
       "y": 26,
+      "depth": 4,
       "scale": 0.9437,
-      "background": false,
-      "depth": 7
+      "background": false
     },
     {
       "id": "layer-6",
@@ -70,9 +71,9 @@
       "file": "layer-6.png",
       "x": 1310,
       "y": 979,
+      "depth": 5,
       "scale": 0.9437,
-      "background": false,
-      "depth": 4
+      "background": false
     },
     {
       "id": "layer-7",
@@ -80,19 +81,39 @@
       "file": "layer-7.png",
       "x": 865,
       "y": 1174,
+      "depth": 6,
       "scale": 0.8903,
-      "background": false,
-      "depth": 5
+      "background": false
     },
     {
       "id": "layer-8",
       "name": "沙发",
       "file": "layer-8.png",
-      "x": 693,
-      "y": 777,
+      "x": 690,
+      "y": 775,
+      "depth": 7,
       "scale": 0.9437,
-      "background": false,
-      "depth": 6
+      "background": false
+    },
+    {
+      "id": "layer-9",
+      "name": "黑色置物架",
+      "file": "layer-9.png",
+      "x": 306,
+      "y": 589,
+      "depth": 8,
+      "scale": 0.8399,
+      "background": false
+    },
+    {
+      "id": "layer-10",
+      "name": "衣架",
+      "file": "layer-10.png",
+      "x": 1585,
+      "y": 294,
+      "depth": 9,
+      "scale": 0.9437,
+      "background": false
     },
     {
       "id": "layer-11",
@@ -100,19 +121,9 @@
       "file": "layer-11.png",
       "x": 1857,
       "y": 176,
+      "depth": 10,
       "scale": 0.9437,
-      "background": false,
-      "depth": 9
-    },
-    {
-      "id": "merged",
-      "name": "衣架与黑色置物架",
-      "file": "merged.png",
-      "x": 0,
-      "y": 0,
-      "scale": 1.0,
-      "background": false,
-      "depth": 8
+      "background": false
     }
   ]
 }

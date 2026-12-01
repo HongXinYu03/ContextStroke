@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { bandHex, OFF_LABEL, offHex, type BandColorMap } from '../bands'
 import type { SolveResult, Track } from '../types'
 
@@ -8,8 +8,13 @@ const props = defineProps<{
   selectedId: string | null
   solving: boolean
   error: string
+  notice?: string
+  hasStroke: boolean
+  canExportCandidate: boolean
   bandColors: BandColorMap
 }>()
+
+const strokeInput = ref<HTMLInputElement | null>(null)
 
 const bands = computed(() => {
   const track = props.result?.tracks.find((item) => item.id === props.selectedId) ?? props.result?.tracks[0]
@@ -25,6 +30,8 @@ const bands = computed(() => {
 const emit = defineEmits<{
   select: [id: string]
   clear: []
+  'export-candidate': []
+  'import-candidate': [file: File]
   'set-band-color': [label: string, hex: string]
 }>()
 
@@ -36,18 +43,55 @@ function onColorInput(label: string, event: Event) {
   const value = (event.target as HTMLInputElement).value
   emit('set-band-color', label, value)
 }
+
+function onStrokeFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) emit('import-candidate', file)
+}
 </script>
 
 <template>
   <aside class="panel">
     <header class="panel-title">
       <h2>深度候选</h2>
-      <button type="button" @click="emit('clear')">清除笔触</button>
+      <button type="button" :disabled="!hasStroke && !result" @click="emit('clear')">清除笔触</button>
     </header>
+    <div class="stroke-io">
+      <button
+        type="button"
+        :disabled="solving"
+        title="导入带笔触信息的深度候选 JSON，自动重算并恢复对应候选"
+        @click="strokeInput?.click()"
+      >
+        导入候选
+      </button>
+      <button
+        type="button"
+        :disabled="!canExportCandidate || solving"
+        :title="
+          canExportCandidate
+            ? '将当前选中的深度候选（含笔触坐标、分段深度与图层归属）导出为 JSON'
+            : '请先绘制笔触并选中一条深度候选'
+        "
+        @click="emit('export-candidate')"
+      >
+        导出选中候选
+      </button>
+      <input
+        ref="strokeInput"
+        class="file-input"
+        type="file"
+        accept=".json,application/json"
+        @change="onStrokeFileChange"
+      />
+    </div>
+    <p v-if="notice && !error && !solving" class="status notice">{{ notice }}</p>
     <p v-if="solving" class="status">正在计算前后关系…</p>
     <p v-else-if="error" class="status error">{{ error }}</p>
     <p v-else-if="result?.message" class="status">{{ result.message }}</p>
-    <p v-else-if="!result" class="status">在正视图里画一笔。每一段 on 选择一条深度带，例如 0-1、1-2。默认是深度变化最小的一条。</p>
+    <p v-else-if="!result" class="status">在正视图里画一笔或导入深度候选 JSON。每一段 on 选择一条深度带，例如 0-1、1-2。默认是深度变化最小的一条。</p>
     <div v-if="result && result.tracks.length" class="tracks">
       <button
         v-for="track in result.tracks"
@@ -111,6 +155,7 @@ h2 {
   font-weight: 650;
 }
 .panel-title button,
+.stroke-io button,
 .track {
   border: 1px solid #3d3d3d;
   border-radius: 6px;
@@ -123,6 +168,24 @@ h2 {
   font-size: 12px;
   padding: 4px 8px;
 }
+.panel-title button:disabled,
+.stroke-io button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.stroke-io {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px 10px;
+}
+.stroke-io button {
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.file-input {
+  display: none;
+}
 .status {
   margin: 0;
   padding: 0 16px 12px;
@@ -132,6 +195,10 @@ h2 {
 }
 .status.error {
   color: #ff8d8d;
+}
+.status.notice {
+  color: #f0c05a;
+  font-size: 12px;
 }
 .tracks {
   display: flex;

@@ -25,6 +25,14 @@ import SceneGraphCanvas from './components/SceneGraphCanvas.vue'
 import Viewport from './components/Viewport.vue'
 import type { ExportPngMode } from './components/Viewport.vue'
 import { pinBackground } from './depthOrder'
+import {
+  buildCandidateFile,
+  depthsDiffer,
+  downloadCandidateFile,
+  parseCandidateFile,
+  trackSignature,
+  type PreferredCandidate,
+} from './strokeFile'
 import type {
   GraphEdgeFilter,
   LayerModel,
@@ -46,6 +54,7 @@ const result = ref<SolveResult | null>(null)
 const selectedTrackId = ref<string | null>(null)
 const solving = ref(false)
 const error = ref('')
+const strokeNotice = ref('')
 const loading = ref(true)
 const inkGeneration = ref(0)
 const layerBusy = ref(false)
@@ -193,6 +202,7 @@ const selectedTrack = computed(
 
 const canExportPng = computed(() => Boolean(scene.value && !layerBusy.value && !pngExporting.value))
 const canExportStrokePng = computed(() => Boolean(canExportPng.value && selectedTrack.value))
+const canExportCandidate = computed(() => Boolean(scene.value && stroke.value.length >= 2 && selectedTrack.value))
 
 async function onExportPng(mode: ExportPngMode) {
   if (!viewportRef.value || !scene.value) return
@@ -221,15 +231,24 @@ async function onExportPng(mode: ExportPngMode) {
 
 const depthSignature = computed(() => layers.value.map((layer) => `${layer.id}:${layer.depth}`).join('|'))
 
-function applyResult(next: SolveResult) {
+function applyResult(next: SolveResult, preferred?: PreferredCandidate): boolean {
   result.value = next
-  selectedTrackId.value = next.tracks.find((track) => track.selected)?.id ?? next.tracks[0]?.id ?? null
+  const hasPreferred = Boolean(preferred?.signature || preferred?.summary || preferred?.id)
+  const matchedPreferred =
+    (preferred?.signature
+      ? next.tracks.find((track) => trackSignature(track.segments) === preferred.signature)
+      : undefined) ??
+    (preferred?.summary ? next.tracks.find((track) => track.summary === preferred.summary) : undefined) ??
+    (preferred?.id ? next.tracks.find((track) => track.id === preferred.id) : undefined)
+  const fallback = next.tracks.find((track) => track.selected) ?? next.tracks[0]
+  selectedTrackId.value = (matchedPreferred ?? fallback)?.id ?? null
+  return !hasPreferred || Boolean(matchedPreferred)
 }
 
-async function solveCurrent() {
+async function solveCurrent(preferred?: PreferredCandidate): Promise<boolean> {
   const currentScene = scene.value
   const points = stroke.value
-  if (!currentScene || points.length < 2) return
+  if (!currentScene || points.length < 2) return true
   const current = ++token
   solving.value = true
   error.value = ''
@@ -237,11 +256,12 @@ async function solveCurrent() {
   for (const layer of layers.value) depths[layer.id] = layer.depth
   try {
     const next = await solveStroke({ scene: currentScene.id, depths, stroke: points })
-    if (current !== token) return
-    applyResult(next)
+    if (current !== token) return true
+    return applyResult(next, preferred)
   } catch (reason) {
-    if (current !== token) return
+    if (current !== token) return true
     error.value = reason instanceof Error ? reason.message : '求解失败'
+    return false
   } finally {
     if (current === token) solving.value = false
   }
@@ -253,6 +273,7 @@ async function loadScene(id: string) {
   graphToken += 1
   loading.value = true
   error.value = ''
+  strokeNotice.value = ''
   stroke.value = []
   result.value = null
   selectedTrackId.value = null
@@ -565,10 +586,57 @@ async function onMergeLayers(ids: string[]) {
 }
 
 function onStroke(points: number[][]) {
+  strokeNotice.value = ''
   stroke.value = points
   result.value = null
   selectedTrackId.value = null
   void solveCurrent()
+}
+
+function onExportCandidate() {
+  const currentScene = scene.value
+  const track = selectedTrack.value
+  if (!currentScene || !track || stroke.value.length < 2) return
+  error.value = ''
+  const data = buildCandidateFile({
+    scene: currentScene,
+    layers: layers.value,
+    depths: currentDepths(),
+    stroke: stroke.value,
+    selectedTrack: track,
+  })
+  downloadCandidateFile(data)
+}
+
+async function onImportCandidate(file: File) {
+  const currentScene = scene.value
+  if (!currentScene || solving.value) return
+  error.value = ''
+  strokeNotice.value = ''
+  try {
+    const parsed = parseCandidateFile(await file.text())
+    stroke.value = parsed.stroke
+    result.value = null
+    selectedTrackId.value = null
+    inkGeneration.value += 1
+    rightTab.value = 'candidates'
+    const hints: string[] = []
+    if (parsed.sceneId && parsed.sceneId !== currentScene.id) {
+      hints.push(`该候选导出自场景「${parsed.sceneId}」`)
+    }
+    if (depthsDiffer(parsed.depths, currentDepths())) {
+      hints.push('当前图层深度与导出时存在差异，已按当前深度重算')
+    }
+    const matched = await solveCurrent(parsed.preferred)
+    if (!matched) {
+      hints.push('未找到完全一致的原候选，已自动选中默认候选')
+    }
+    if (hints.length) {
+      strokeNotice.value = `${hints.join('；')}。`
+    }
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '导入深度候选失败'
+  }
 }
 
 function clearStroke() {
@@ -578,6 +646,7 @@ function clearStroke() {
   selectedTrackId.value = null
   solving.value = false
   error.value = ''
+  strokeNotice.value = ''
   inkGeneration.value += 1
 }
 
@@ -838,9 +907,14 @@ watch(depthSignature, (value, previous) => {
           :selected-id="selectedTrackId"
           :solving="solving"
           :error="error"
+          :notice="strokeNotice"
+          :has-stroke="stroke.length >= 2"
+          :can-export-candidate="canExportCandidate"
           :band-colors="bandColors"
           @select="selectedTrackId = $event"
           @clear="clearStroke"
+          @export-candidate="onExportCandidate"
+          @import-candidate="onImportCandidate"
           @set-band-color="setBandColor"
         />
         <GraphPanel

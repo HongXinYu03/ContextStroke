@@ -1,16 +1,23 @@
 """On-span construction.
 
-Overlapping subjects: each depth is one cut, deepest first, using only that
-subject's front or behind band. Hollow contours keep the hole on that cut.
+Each connected component (spans that touch or whose masks overlap across off)
+runs its own per-depth cuts, deepest first, using only that subject's front or
+behind band. Hollow contours keep the hole on that cut.
 
-Disjoint subjects separated by a real off gap: do not emit half cuts that drop
-the other subject's on spans. One full-stroke bridge keeps every on segment.
+Disjoint components separated by a real off gap combine their per-component
+passes across the gap, so no half cut drops another island's on spans while
+overlapping stacks inside each island still get full per-depth candidates.
 """
 
 from __future__ import annotations
 
+import itertools
+
 from .bands import slots_around_hits
 from .types import Hit, Run, Sample
+
+# Cap combined pass count when a stroke crosses many disjoint multi-layer islands.
+PASS_PRODUCT_LIMIT = 64
 
 
 def hit_key(sample: Sample) -> tuple[str, ...]:
@@ -21,60 +28,89 @@ def hit_key(sample: Sample) -> tuple[str, ...]:
 def depth_passes(
     samples: list[Sample], overlaps: set[frozenset[str]] | None = None
 ) -> list[list[Run]]:
-    """Per-depth cuts for one overlapping component; bridge for disjoint islands."""
+    """Per-depth cuts inside each connected component, combined across disjoint islands."""
     spans = _raw_hitset_spans(samples)
     if not spans:
         return []
     span_hits = [list(samples[start].hits) for start, _end in spans]
     overlap_set = overlaps or set()
-    claimed = _exclusive_claims(spans, span_hits, overlap_set)
-    # Lamp then blank then picture: two islands. A lamp-only cut would hide the
-    # picture on segment. Overlapping stacks stay one component and still cut
-    # deepest-first.
-    if _component_count(spans, span_hits, overlap_set) > 1:
-        bridge = _bridge_runs(spans, span_hits, claimed)
-        return [bridge] if bridge else []
+    components = _components(spans, span_hits, overlap_set)
+    per_component = [
+        _component_passes(spans[start:end], span_hits[start:end], overlap_set)
+        for start, end in components
+    ]
+    per_component = [group for group in per_component if group]
+    if not per_component:
+        return []
+    if len(per_component) == 1:
+        return per_component[0]
+    return _combine_component_passes(per_component)
+
+
+def _component_passes(
+    spans: list[tuple[int, int]],
+    span_hits: list[list[Hit]],
+    overlaps: set[frozenset[str]],
+) -> list[list[Run]]:
+    claimed = _exclusive_claims(spans, span_hits, overlaps)
     depths = sorted({hit.depth for hits in span_hits for hit in hits}, reverse=True)
-    passes = []
+    passes: list[list[Run]] = []
+    seen: set[tuple[Run, ...]] = set()
     for depth in depths:
         runs = _pass_runs(spans, span_hits, claimed, depth)
-        if runs:
+        key = tuple(runs)
+        if runs and key not in seen:
+            seen.add(key)
             passes.append(runs)
     if _has_off_gap(spans):
         bridge = _bridge_runs(spans, span_hits, claimed)
-        if bridge and bridge not in passes:
+        key = tuple(bridge)
+        if bridge and key not in seen:
+            seen.add(key)
             passes.append(bridge)
     return passes
+
+
+def _combine_component_passes(per_component: list[list[list[Run]]]) -> list[list[Run]]:
+    """Combine passes from disjoint islands, full-coverage passes first."""
+    ordered = [
+        sorted(
+            group,
+            key=lambda runs: -sum(run.end - run.start + 1 for run in runs),
+        )
+        for group in per_component
+    ]
+    combined: list[list[Run]] = []
+    seen: set[tuple[Run, ...]] = set()
+    for choice in itertools.islice(itertools.product(*ordered), PASS_PRODUCT_LIMIT):
+        merged = [run for runs in choice for run in runs]
+        key = tuple(merged)
+        if key in seen:
+            continue
+        seen.add(key)
+        combined.append(merged)
+    return combined
 
 
 def _has_off_gap(spans: list[tuple[int, int]]) -> bool:
     return any(left[1] + 1 != right[0] for left, right in zip(spans, spans[1:]))
 
 
-def _component_count(
+def _components(
     spans: list[tuple[int, int]], span_hits: list[list[Hit]], overlaps: set[frozenset[str]]
-) -> int:
-    """How many stroke islands after joining contiguous or overlapping neighbors."""
+) -> list[tuple[int, int]]:
+    """Partition spans into contiguous islands joined by touch or overlapping masks."""
     if not spans:
-        return 0
-    parent = list(range(len(spans)))
-
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
-    def union(left: int, right: int) -> None:
-        root_left, root_right = find(left), find(right)
-        if root_left != root_right:
-            parent[root_right] = root_left
-
+        return []
+    components: list[tuple[int, int]] = []
+    start = 0
     for index in range(len(spans) - 1):
         contiguous = spans[index][1] + 1 == spans[index + 1][0]
-        if contiguous or _subjects_overlap(span_hits[index], span_hits[index + 1], overlaps):
-            union(index, index + 1)
-    return len({find(index) for index in range(len(spans))})
+        if not contiguous and not _subjects_overlap(span_hits[index], span_hits[index + 1], overlaps):
+            components.append((start, index + 1))
+            start = index + 1
+    components.append((start, len(spans)))
+    return components
 
 
 def _raw_hitset_spans(samples: list[Sample]) -> list[tuple[int, int]]:
