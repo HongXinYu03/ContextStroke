@@ -450,3 +450,66 @@ export async function deleteScene(sceneId: string): Promise<{ deleted: string }>
     method: 'DELETE',
   })
 }
+
+export type GraphExportScope = 'global' | 'local'
+export type GraphTextExportResult = {
+  format: 'matrix' | 'triplets'
+  scope: GraphExportScope
+  include_depth_levels: boolean
+  layers: { id: string; name: string; depth: number }[]
+  hit_layers: string[]
+  text: string
+  filename: string
+}
+
+export async function fetchGraphTextExport(
+  sceneId: string,
+  body: {
+    format: 'matrix' | 'triplets'
+    scope: GraphExportScope
+    depths?: Record<string, number>
+    stroke?: number[][]
+    include_depth_levels?: boolean
+  },
+): Promise<GraphTextExportResult> {
+  return request<GraphTextExportResult>(`/api/scenes/${encodeURIComponent(sceneId)}/graph/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export async function downloadGraphOverlayPng(
+  sceneId: string,
+  body: {
+    scope: GraphExportScope
+    base_style: 'orig' | 'mask'
+    depths?: Record<string, number>
+    stroke?: number[][]
+    include_depth_levels?: boolean
+    with_stroke?: boolean
+  },
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/graph/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'overlay', ...body }),
+    })
+  } catch {
+    throw new Error('无法连接后端，请确认 8001 端口已启动。')
+  }
+  if (!response.ok) throw new Error(await readError(response))
+  const blob = await response.blob()
+  const header = response.headers.get('Content-Disposition') ?? ''
+  const matched = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(header)
+  const fallback = `${sceneId}-overlay-${body.base_style}-${body.scope}.png`
+  const filename = matched?.[1] ? decodeURIComponent(matched[1].replace(/"/g, '')) : fallback
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

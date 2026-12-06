@@ -120,3 +120,43 @@ def test_blocks_scene_and_cross_layer_stroke(monkeypatch):
     assert not (tmp_path / "新客厅_01").exists()
     assert client.get(f"/api/scenes/{quote('新客厅_01', safe='')}").status_code == 404
     assert client.delete("/api/scenes/missing").status_code == 404
+
+    # Scene graph 3-format exports (matrix, triplets, overlay PNG)
+    mat_resp = client.post(
+        "/api/scenes/blocks/graph/export",
+        json={"format": "matrix", "scope": "global", "include_depth_levels": False},
+    )
+    assert mat_resp.status_code == 200
+    mat_json = mat_resp.json()
+    assert mat_json["format"] == "matrix"
+    assert "| 行 \\ 列 |" in mat_json["text"]
+    assert mat_json["filename"].endswith(".md")
+
+    trip_resp = client.post(
+        "/api/scenes/blocks/graph/export",
+        json={
+            "format": "triplets",
+            "scope": "local",
+            "stroke": [[660, 112], [520, 300]],
+            "include_depth_levels": True,
+        },
+    )
+    assert trip_resp.status_code == 200
+    trip_json = trip_resp.json()
+    assert trip_json["format"] == "triplets"
+    assert "(d=" in trip_json["text"]
+
+    for base_style in ("orig", "mask"):
+        ov_resp = client.post(
+            "/api/scenes/blocks/graph/export",
+            json={
+                "format": "overlay",
+                "scope": "local",
+                "base_style": base_style,
+                "stroke": [[660, 112], [520, 300]],
+                "with_stroke": True,
+            },
+        )
+        assert ov_resp.status_code == 200
+        assert ov_resp.headers["content-type"].startswith("image/png")
+        assert len(ov_resp.content) > 200

@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "experiments" / "pre_stage"))
+for _p in (str(REPO_ROOT / "experiments" / "pre_stage_a"), str(REPO_ROOT / "experiments" / "pre_stage")):
+    if Path(_p).is_dir() and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from evaluate import extract_json_from_text  # noqa: E402
 
-OUTPUT_ROOT = Path(r"C:\Users\78324\Desktop\experiments\pre_stage_b")
+OUTPUT_ROOT = Path(
+    os.environ.get("CONTEXTSTROKE_PRE_B_DIR", "/Users/heric/workspace/experiments/pre_stage_b")
+)
+CONDITION_ORDER = {"S-a": 0, "S-b": 1, "S-c": 2, "S-d": 3, "S-e": 4}
 
 
 def normalize_option(opt: str) -> str:
@@ -27,11 +34,11 @@ def avg(values: list[float | int | bool | None]) -> float | None:
     return round(sum(clean) / len(clean), 4) if clean else None
 
 
-def evaluate_all() -> dict:
-    manifest = json.loads((OUTPUT_ROOT / "manifest.json").read_text(encoding="utf-8"))
+def evaluate_all(output_root: Path = OUTPUT_ROOT) -> dict:
+    manifest = json.loads((output_root / "manifest.json").read_text(encoding="utf-8"))
     strokes_by_id = {s["stroke_id"]: s for s in manifest["strokes"] if s.get("active", True)}
 
-    runs_root = OUTPUT_ROOT / "runs"
+    runs_root = output_root / "runs"
     records: list[dict] = []
 
     if runs_root.exists():
@@ -145,7 +152,12 @@ def evaluate_all() -> dict:
         by_mci[(r["model"], r["condition"], r["intent_mode"])].append(r)
 
     summaries: list[dict] = []
-    for (model, condition, intent_mode), rows in sorted(by_mci.items()):
+    ordered_keys = sorted(
+        by_mci.keys(),
+        key=lambda k: (k[0], CONDITION_ORDER.get(k[1], 99), k[1], k[2]),
+    )
+    for model, condition, intent_mode in ordered_keys:
+        rows = by_mci[(model, condition, intent_mode)]
         # Permutation consistency across perm_1 & perm_2 for the same stroke.
         by_stroke: dict[str, dict[str, dict]] = defaultdict(dict)
         for r in rows:
@@ -177,7 +189,7 @@ def evaluate_all() -> dict:
             }
         )
 
-    eval_dir = OUTPUT_ROOT / "evaluation"
+    eval_dir = output_root / "evaluation"
     eval_dir.mkdir(parents=True, exist_ok=True)
     summary = {"summaries": summaries, "total_runs": len(records)}
     (eval_dir / "metrics_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -238,5 +250,12 @@ def evaluate_all() -> dict:
     return summary
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate Pre-Stage B runs.")
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_ROOT)
+    args = parser.parse_args()
+    evaluate_all(args.output_dir)
+
+
 if __name__ == "__main__":
-    evaluate_all()
+    main()

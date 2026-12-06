@@ -33,7 +33,7 @@ backend/contextstroke/
     spans.py          # depth_passes：从深到浅，每层一次切割
     candidates.py     # 各次切割分开枚举、|Δ|≤1 过滤、summary 去重、track 几何
     types.py          # Hit / Sample / Slot / Run
-    graph/            # 3D 场景图：instances（连通分量实例）· raster（掩膜重叠）· build（无向反对称边）· types
+    graph/            # 3D 场景图：instances（连通分量实例）· raster（掩膜重叠）· build（无向反对称边）· export（矩阵/三元组/叠图导出）· types
     scene/            # 清单、图层编辑、实例标注、导入导出 zip
   server/api.py       # HTTP；算法不依赖 FastAPI
 frontend/src/
@@ -87,17 +87,19 @@ frontend/src/
 - **无向反对称边**：每对实例只存一条边 `u--v`，规范方向为浅→深（`depth` 小者为 `u`，同深度按 `id`）。向量字段 `(dx, dy, angle_deg, direction, depth_delta)` 满足反对称，从另一端读取时取反并把角度加 180° 规约到 `(-180, 180]`。
 - **遮挡与共面重叠**：不同深度且掩膜有交集 → `occluded = true`（`occluder = u`）；同深度且掩膜有交集 → `coplanar_overlap = true`。
 - **度量尺寸**：支持场景级 `meters_per_pixel` 或单实例手填宽/高（米）；未手填时由已标注实例的中位数 `米/像素` 自动估算其余实例。
+- **VLM 场景图三种导出**（`POST /api/scenes/{id}/graph/export` 及 `SceneGraphCanvas` 工具栏「导出图数据 ▾」）：按非背景图层合并（如左右两只拖鞋合为 `拖鞋`），支持 `global` 全场景或 `local` 当前笔触局部（命中层 + 1 跳重叠邻近层），可选附带深度编号 `(d=k)`（默认关闭），导出 **二维关系矩阵（`.md` / 复制）**、**关系三元组（`.txt` / 复制）** 与 **场景叠图 PNG**（支持原图 / 纯色 Mask 双底图，默认无笔触、可选叠印当前笔触红线）。
 
 ## 前端交互备忘
 
-- **场景图三视图联动**：顶栏支持 `场景 / 分栏 / 拓扑图` 切换与 `隐藏场景图 / 显示场景图` 开关（位于 `显示边框` 旁）；右侧栏支持 `深度候选 | 场景图` 页签切换。3D 视口叠加节点球、3D 空间边与 `pointer-events: none` 投影标签（绘制模式不拦截画笔，导出 PNG 自动隐藏）；独立 2D SVG 拓扑图支持空间坐标 / 深度分层布局、缩放平移与导出 SVG / PNG / JSON；右侧 `GraphPanel` 支持行内编辑类别、度量宽/高与场景 `米/像素`。
+- **场景图三视图联动**：顶栏支持 `场景 / 分栏 / 拓扑图` 切换与 `隐藏场景图 / 显示场景图` 开关（位于 `显示边框` 旁，启动默认关闭）；右侧栏支持 `深度候选 | 场景图` 页签切换。3D 视口叠加节点球、3D 空间边与 `pointer-events: none` 投影标签（绘制模式不拦截画笔，导出 PNG 自动隐藏）；独立 2D SVG 拓扑图支持空间坐标 / 深度分层布局、缩放平移与导出 SVG / PNG / JSON；右侧 `GraphPanel` 支持行内编辑类别、度量宽/高与场景 `米/像素`。
 - **场景重命名与删除**：顶栏场景选择器旁提供 `重命名`（`PATCH /api/scenes/{id}`，同步修改 `backend/scenes/<id>` 文件夹名与 `manifest.json`，支持中文文件夹名与 URL 编码）与 `删除`（`DELETE /api/scenes/{id}`，删除文件夹且不会自动复活 `blocks`）。
 
 - 图层面板「隐藏 / 显示」：仅前端 `LayerModel.visible`，不写清单；`applyScene` 保留本地可见性；视口与调整点选跳过隐藏层；**求解仍用全部图层掩膜**。  
 - 深度带 / 空白颜色：深度带默认按序号用黄金角色相拉开；空白（可跨层）默认可改；深度候选图例可点选改色（含空白），写入 `localStorage`。观察模式下笔触做深度测试；**重采样间距只影响采样密度，不负责三维遮挡**。  
-- **导出 PNG**：工具栏「导出 PNG」→ 真遮挡 / 遮挡可辨 / 无笔触 / 仅笔触；导出时隐藏边框，并按**背景层**显示范围裁切（不是整张场景画布，避免背景周围黑边）；无背景层时退回整画布；带笔触项需已选深度候选。  
+- **笔触顺序颜色**：顶栏「笔触顺序预览」把**当前选中的深度候选**按弧长从蓝（起点）到红（终点）重新着色，各段仍放在该候选的 `slotDepth` 上并做深度测试，笔触与主体的前后关系保留；空白段仍为虚线。再点一次恢复深度带颜色。拖动绘制时仍是白线。未选候选时预览与「导出笔触顺序」都不可用。「导出笔触顺序」与「导出 PNG」同一正视角与背景层裁切，输出原图底图 + 当前候选的遮挡渐变，文件名 `{场景id}-track-{候选id}-stroke-order.png`。
+- **导出 PNG**：工具栏「导出 PNG」分组支持**原图导出**（真遮挡 / 遮挡可辨 / 无笔触 / 仅笔触）与**纯色 Mask 导出**（纯色 · 真遮挡 / 遮挡可辨 / 无笔触 / 仅笔触；每个前景主体保持原 alpha 掩膜填充高区分度红线避让纯色，背景为 `#1c2029`，色板定义在 `frontend/src/maskPalette.ts` 并与 `experiments/pre_stage_b_enhanced/solid_mask.py` 同步）；导出时隐藏边框与场景图叠加层，按**背景层**显示范围裁切（无背景层时退回整画布）；带笔触项需已选深度候选。  
 - **深度候选导入 / 导出**：右侧「深度候选」面板提供 `导入候选` / `导出选中候选`（`frontend/src/strokeFile.ts`，格式 `contextstroke-candidate-v1` JSON，含 `stroke` 原始坐标、`depths` + `layers` 快照以及完整的 `candidate` 分段几何/深度带/`layer_ids`；导入时按段签名 → `summary` → `id` 精确恢复对应深度候选，也兼容旧 `contextstroke-stroke-v1` 与纯 `[[x, y], ...]` 数组）。  
-- **图层边框**：顶栏「显示/隐藏边框」控制分层画布上主体边框（`showLayerBorders`）。
+- **图层边框与纯色 Mask 实时视图**：顶栏「显示/隐藏边框」控制分层画布上主体边框（`showLayerBorders`，启动默认关闭）；「显示/隐藏场景图」旁提供「`crop显示`」（`showSolidMask`），可直接在 3D 视口内实时切换为同掩膜高区分度纯色 Mask 显示，并与原图 / 纯色 Mask PNG 导出互不干扰。
 
 ## Agent 约定
 

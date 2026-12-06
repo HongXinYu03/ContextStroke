@@ -1,9 +1,19 @@
+import io
 import math
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from contextstroke.algorithm.graph import build_scene_graph, detect_instances, match_notes, seed_for
+from contextstroke.algorithm.graph import (
+    build_scene_graph,
+    detect_instances,
+    export_relation_matrix,
+    export_relation_triplets,
+    match_notes,
+    render_graph_overlay_png,
+    seed_for,
+)
 from contextstroke.algorithm.graph.types import direction_label, wrap_angle
 from contextstroke.algorithm.scene import InstanceNote, Layer, Scene
 
@@ -216,3 +226,86 @@ def test_unmatched_annotation_is_reported():
     assert graph.nodes[0].annotated is False
     assert graph.unmatched_annotations[0]["category"] == "旧标注"
     assert graph.to_dict()["nodes"][0]["metric"]["source"] == "unknown"
+
+
+def test_graph_exports_merge_layers_and_filter_local_stroke():
+    bg = _layer("bg", 10, _mask(260, 160, [(0, 0, 260, 160)]), x=20, y=10, background=True)
+    # Two disconnected slippers in a single layer -> merged into one row/col "拖鞋"
+    slippers = Layer(
+        id="layer-3",
+        name="拖鞋",
+        depth=1,
+        x=0,
+        y=0,
+        file="slippers.png",
+        mask=_mask(300, 180, [(40, 40, 30, 30), (95, 40, 30, 30)]),
+    )
+    # Carpet overlaps slippers
+    carpet = Layer(
+        id="layer-7",
+        name="地毯",
+        depth=3,
+        x=0,
+        y=0,
+        file="carpet.png",
+        mask=_mask(300, 180, [(30, 30, 110, 60)]),
+    )
+    # Coplanar cushion overlapping carpet at depth 3 (disjoint from slippers x<=125)
+    cushion = Layer(
+        id="layer-8",
+        name="靠垫",
+        depth=3,
+        x=0,
+        y=0,
+        file="cushion.png",
+        mask=_mask(300, 180, [(130, 50, 40, 40)]),
+    )
+    # Distant picture with no overlap
+    picture = Layer(
+        id="layer-9",
+        name="挂画",
+        depth=8,
+        x=0,
+        y=0,
+        file="picture.png",
+        mask=_mask(300, 180, [(220, 25, 40, 40)]),
+    )
+    scene = _scene([bg, slippers, carpet, cushion, picture], width=300, height=180)
+
+    # 1. Global matrix merges two slipper instances into one layer entry and omits depth numbers by default
+    mat_global = export_relation_matrix(scene, scope="global", include_depth_levels=False)
+    names = [item["name"] for item in mat_global["layers"]]
+    assert names == ["拖鞋", "地毯", "靠垫", "挂画"]
+    assert "(d=" not in mat_global["text"]
+    by_name = {row["name"]: row["cells"] for row in mat_global["matrix"]}
+    assert by_name["拖鞋"] == ["-", "F*", "F", "F"]
+    assert by_name["地毯"] == ["B*", "-", "=*", "F"]
+    assert by_name["靠垫"] == ["B", "=*", "-", "F"]
+    assert by_name["挂画"] == ["B", "B", "B", "-"]
+
+    # Optional depth levels checkbox
+    mat_with_d = export_relation_matrix(scene, scope="global", include_depth_levels=True)
+    assert "拖鞋(d=1)" in mat_with_d["text"]
+    assert "挂画(d=8)" in mat_with_d["text"]
+
+    # 2. Local stroke hitting only cushion pulls in 1-hop overlapping carpet, drops distant picture & 2-hop slippers
+    stroke_cushion = [[150.0, 70.0], [165.0, 70.0]]
+    mat_local = export_relation_matrix(scene, scope="local", stroke=stroke_cushion)
+    assert [item["name"] for item in mat_local["layers"]] == ["地毯", "靠垫"]
+    assert mat_local["hit_layers"] == ["靠垫"]
+    assert "靠垫★" in mat_local["text"]
+    assert "挂画" not in mat_local["text"]
+
+    # 3. Triplets export groups direct occlusion/coplanar overlap before non-overlapping relations
+    trip = export_relation_triplets(scene, scope="global", include_depth_levels=True)
+    assert "(拖鞋(d=1), 在前方遮挡, 地毯(d=3))" in trip["text"]
+    assert "(地毯(d=3), 同深度共面重叠, 靠垫(d=3))" in trip["text"]
+    assert "(拖鞋(d=1), 在前方无重叠, 挂画(d=8))" in trip["text"]
+
+    # 4. Overlay PNG respects background reference frame (260 x 160) for both orig & mask, with/without stroke
+    png_mask_clean = render_graph_overlay_png(scene, scope="local", stroke=stroke_cushion, base_style="mask", with_stroke=False)
+    png_mask_stroke = render_graph_overlay_png(scene, scope="local", stroke=stroke_cushion, base_style="mask", with_stroke=True)
+    with Image.open(io.BytesIO(png_mask_clean)) as im1, Image.open(io.BytesIO(png_mask_stroke)) as im2:
+        assert im1.size == (260, 160)
+        assert im2.size == (260, 160)
+        assert np.any(np.asarray(im1) != np.asarray(im2))

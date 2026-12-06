@@ -18,12 +18,23 @@ experiments/
     evaluate.py                 # 名称归一、方向不变 DP 对齐、编辑距离、反常识准确率、脑补率、错误标签 → report.md
     build_web.py                # 生成零 CDN、支持 file:// 双击的离线看板 web/
   pre_stage_b/                  # Pre-Stage B：全量深度候选合理性选优
-    prepare_selection.py        # 原始笔触跑 solve() 取全量候选 → 渲染 6px 遮挡图 + perm_1/perm_2 + 2×3 分页拼图 + overview.html
+    prepare_selection.py        # 增量解析原始笔触跑 solve() → 渲染 6px 原图/纯色候选与拼图 + 动态可编辑 overview.html（保留已有笔触与 Gold）
+    prepare_solid_assets.py     # 零破坏增量生成纯色 Mask 候选图（candidates_mask/）、grids_mask/ 与 manifest.color_legend_shuffled
+    serve_overview.py           # 本地动态标注服务（默认 127.0.0.1:8765）：支持在 overview.html 实时增改 Gold/意图/参评开关并一键同步刷新 web/ 看板
     apply_annotations.py        # 写入 active 开关、intent_free_gold、intent_guided_prompt 与 intent_guided_gold
-    prompts_b.py                # 无意图/有意图提示词；支持 S-a（两轮锦标赛）、S-b（2×3 纯视觉）、S-c（拼图+结构化文字）
-    run_selection_cdp.py        # 复用 pre_stage 的 CDPClient 跑 S-b/S-c/S-a，支持断点续跑与初赛缓存（prelims/）
-    evaluate_b.py               # Top-1/Top-3、MRR@3、随机基线、perm_1 vs perm_2 换序一致率
-    build_web_b.py              # 生成 Pre-Stage B 离线看板 web/
+    prompts_b.py                # 无意图/有意图提示词；支持 S-a/S-b/S-c 及新增 S-d（拼图+纯色crop）/ S-e（拼图+纯色crop+结构化文字）
+    run_selection_cdp.py        # 跨平台 Chrome CDP 跑 S-a..S-e（支持 --output-dir 与 --dry-run），断点续跑与初赛缓存
+    evaluate_b.py               # Top-1/Top-3、MRR@3、随机基线、perm_1 vs perm_2 换序一致率（按 S-a..S-e 排序）
+    build_web_b.py              # 生成 Pre-Stage B 5 组同屏离线看板 web/（含色卡条、纯色/原图切换检视器与 Overview 跳转）
+  pre_stage_b_enhanced/         # Pre-Stage B Enhanced：纯色 Mask 图像信息增强 × 语义笔触深度选优（跨平台）
+    config.py                   # 跨 macOS/Windows 路径（CLI + CONTEXTSTROKE_EXP_DIR）、字体与 Chrome CDP 端口发现
+    solid_mask.py               # 同 alpha 掩膜高区分度 16 色红线避让纯色渲染（与 frontend/src/maskPalette.ts 同步，按 layer.id 非深度分配）
+    prepare_enhanced.py         # 导出每层纯色 cutout PNG（solid_layers/）+ 双视角候选/拼图 + 可切换视图的 overview.html
+    apply_annotations.py        # 支持内置默认标注与 --annotations-file 外部 JSON，自动刷新 overview.html
+    prompts_enhanced.py         # 双参考图（原图+纯色 Mask）+ 打乱色卡，支持 M-b / M-c / M-a 及原图对照 S-b-orig / S-c-orig
+    run_enhanced_cdp.py         # 跨平台 Chrome CDP 跑批，支持 --dry-run 自检（校验 <=10 图上限）、断点续跑与按笔触过滤
+    evaluate_enhanced.py        # Top-1/Top-3/MRR@3/换序一致率 + 支持 --baseline-summary 自动计算相对原图基线的 Δ 增益
+    build_web_enhanced.py       # 生成支持「纯色 Mask / 原图」一键切换与色卡展示的零 CDN 离线看板 web/
   build_publish_site.py         # 合并 Pre-Stage A/B 看板为 publish/，PNG 转 4:4:4 JPG（max 1600px, q=88, subsampling=0）
 ```
 
@@ -37,6 +48,7 @@ experiments/
 - **典型执行顺序**：
   - Pre-Stage A：`prepare_cases.py` → `run_gemini_web_cdp.py`（或 `save_runs.py`）→ `evaluate.py` / `build_web.py`
   - Pre-Stage B：`prepare_selection.py` →（人工看 `overview.html` 定 Gold 后）`apply_annotations.py` → `run_selection_cdp.py` → `evaluate_b.py` / `build_web_b.py`
+  - Pre-Stage B Enhanced（跨 macOS/Windows，无需改路径）：`prepare_enhanced.py --input-dir <json_dir> --output-dir <out_dir>` → `apply_annotations.py --output-dir <out_dir> [--annotations-file <ann.json>]` → `run_enhanced_cdp.py --output-dir <out_dir> --dry-run` → `run_enhanced_cdp.py --output-dir <out_dir>` → `evaluate_enhanced.py` / `build_web_enhanced.py`
   - 统一发布包：`build_publish_site.py` → `Desktop/experiments/publish/index.html`
 
 ## 实验设定与已验证结论

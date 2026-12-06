@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  downloadGraphOverlayPng,
+  fetchGraphTextExport,
+  type GraphExportScope,
+} from '../api'
+import {
   depthBounds,
   depthColorHex,
   edgeVectorFrom,
@@ -16,6 +21,8 @@ type LayoutMode = 'spatial' | 'layered'
 const props = defineProps<{
   graph: SceneGraph | null
   sceneId: string
+  depths?: Record<string, number>
+  stroke?: number[][]
   edgeFilter: GraphEdgeFilter
   activeNodeId: string | null
   hoverNodeId: string | null
@@ -39,6 +46,20 @@ const ty = ref(0)
 const scale = ref(1)
 const exporting = ref(false)
 const pointerPos = ref<{ x: number; y: number }>({ x: 0, y: 0 })
+const dataMenuOpen = ref(false)
+const dataMenuWrapRef = ref<HTMLDivElement | null>(null)
+const exportScope = ref<GraphExportScope>('global')
+const includeDepthLevels = ref(false)
+const overlayWithStroke = ref(false)
+const dataExportBusy = ref(false)
+const dataExportError = ref('')
+const copiedFormat = ref<'matrix' | 'triplets' | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const hasStroke = computed(() => Boolean(props.stroke && props.stroke.length >= 2))
+const effectiveScope = computed<GraphExportScope>(() =>
+  exportScope.value === 'local' && hasStroke.value ? 'local' : 'global',
+)
 
 let panning = false
 let panMoved = false
@@ -437,6 +458,81 @@ async function onExport(format: 'svg' | 'png' | 'json') {
   }
 }
 
+function downloadTextFile(text: string, filename: string, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([text], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+async function onExportGraphText(format: 'matrix' | 'triplets', action: 'download' | 'copy') {
+  if (!props.sceneId || dataExportBusy.value) return
+  dataExportBusy.value = true
+  dataExportError.value = ''
+  try {
+    const result = await fetchGraphTextExport(props.sceneId, {
+      format,
+      scope: effectiveScope.value,
+      depths: props.depths,
+      stroke: hasStroke.value ? props.stroke : undefined,
+      include_depth_levels: includeDepthLevels.value,
+    })
+    if (action === 'copy') {
+      await navigator.clipboard.writeText(result.text)
+      copiedFormat.value = format
+      if (copiedTimer) clearTimeout(copiedTimer)
+      copiedTimer = setTimeout(() => {
+        copiedFormat.value = null
+      }, 1800)
+    } else {
+      const mime = format === 'matrix' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8'
+      downloadTextFile(result.text, result.filename, mime)
+      dataMenuOpen.value = false
+    }
+  } catch (reason) {
+    dataExportError.value = reason instanceof Error ? reason.message : '导出失败'
+  } finally {
+    dataExportBusy.value = false
+  }
+}
+
+async function onExportOverlay(baseStyle: 'orig' | 'mask') {
+  if (!props.sceneId || dataExportBusy.value) return
+  dataExportBusy.value = true
+  dataExportError.value = ''
+  try {
+    await downloadGraphOverlayPng(props.sceneId, {
+      scope: effectiveScope.value,
+      base_style: baseStyle,
+      depths: props.depths,
+      stroke: hasStroke.value ? props.stroke : undefined,
+      include_depth_levels: includeDepthLevels.value,
+      with_stroke: hasStroke.value && overlayWithStroke.value,
+    })
+    dataMenuOpen.value = false
+  } catch (reason) {
+    dataExportError.value = reason instanceof Error ? reason.message : '导出叠图失败'
+  } finally {
+    dataExportBusy.value = false
+  }
+}
+
+function onDocPointerDown(event: PointerEvent) {
+  if (!dataMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && dataMenuWrapRef.value?.contains(target)) return
+  dataMenuOpen.value = false
+}
+
+function onDocKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && dataMenuOpen.value) {
+    dataMenuOpen.value = false
+  }
+}
+
 function syncSize() {
   const el = containerRef.value
   if (!el) return
@@ -454,13 +550,24 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(syncSize)
     resizeObserver.observe(containerRef.value)
   }
+  document.addEventListener('pointerdown', onDocPointerDown)
+  document.addEventListener('keydown', onDocKeyDown)
 })
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
+  document.removeEventListener('pointerdown', onDocPointerDown)
+  document.removeEventListener('keydown', onDocKeyDown)
+  if (copiedTimer) clearTimeout(copiedTimer)
 })
 
 watch(layoutMode, () => fitView())
+watch(hasStroke, (next) => {
+  if (!next) {
+    exportScope.value = 'global'
+    overlayWithStroke.value = false
+  }
+})
 </script>
 
 <template>
@@ -510,6 +617,86 @@ watch(layoutMode, () => fitView())
         <button type="button" :disabled="!graph || exporting" @click="onExport('svg')">导出 SVG</button>
         <button type="button" :disabled="!graph || exporting" @click="onExport('png')">导出 PNG</button>
         <button type="button" :disabled="!graph" @click="onExport('json')">导出 JSON</button>
+        <div ref="dataMenuWrapRef" class="data-export-wrap">
+          <button
+            type="button"
+            class="accent-btn"
+            :disabled="!graph || dataExportBusy"
+            title="导出 VLM 可用的场景图关系（二维矩阵 / 三元组 / 场景叠图 PNG）"
+            @click="dataMenuOpen = !dataMenuOpen"
+          >
+            导出图数据 ▾
+          </button>
+          <div v-if="dataMenuOpen" class="data-menu" role="menu">
+            <div class="data-menu-section">
+              <div class="data-menu-label">导出范围</div>
+              <div class="mini-seg">
+                <button
+                  type="button"
+                  :class="{ active: effectiveScope === 'global' }"
+                  @click="exportScope = 'global'"
+                >
+                  全场景
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: effectiveScope === 'local' }"
+                  :disabled="!hasStroke"
+                  :title="hasStroke ? '仅导出当前笔触命中物体及 1 跳重叠邻近物体' : '先在画布绘制笔触后可导出局部子图'"
+                  @click="exportScope = 'local'"
+                >
+                  当前笔触局部
+                </button>
+              </div>
+              <label class="menu-check">
+                <input v-model="includeDepthLevels" type="checkbox" />
+                <span>附带深度编号 (d=k)</span>
+              </label>
+              <label class="menu-check" :class="{ disabled: !hasStroke }">
+                <input v-model="overlayWithStroke" type="checkbox" :disabled="!hasStroke" />
+                <span>叠图带当前笔触</span>
+              </label>
+            </div>
+
+            <div class="data-menu-sep" />
+            <div class="data-menu-row">
+              <span class="row-title">二维关系矩阵</span>
+              <div class="row-btns">
+                <button type="button" :disabled="dataExportBusy" @click="onExportGraphText('matrix', 'copy')">
+                  {{ copiedFormat === 'matrix' ? '已复制 ✓' : '复制' }}
+                </button>
+                <button type="button" :disabled="dataExportBusy" @click="onExportGraphText('matrix', 'download')">
+                  下载 .md
+                </button>
+              </div>
+            </div>
+
+            <div class="data-menu-row">
+              <span class="row-title">关系三元组</span>
+              <div class="row-btns">
+                <button type="button" :disabled="dataExportBusy" @click="onExportGraphText('triplets', 'copy')">
+                  {{ copiedFormat === 'triplets' ? '已复制 ✓' : '复制' }}
+                </button>
+                <button type="button" :disabled="dataExportBusy" @click="onExportGraphText('triplets', 'download')">
+                  下载 .txt
+                </button>
+              </div>
+            </div>
+
+            <div class="data-menu-sep" />
+            <div class="data-menu-label">场景叠图 PNG</div>
+            <div class="overlay-btns">
+              <button type="button" :disabled="dataExportBusy" @click="onExportOverlay('orig')">
+                原图叠图
+              </button>
+              <button type="button" :disabled="dataExportBusy" @click="onExportOverlay('mask')">
+                纯色 Mask 叠图
+              </button>
+            </div>
+
+            <p v-if="dataExportError" class="data-menu-error">{{ dataExportError }}</p>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -839,6 +1026,117 @@ watch(layoutMode, () => fitView())
 .toolbar-actions button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+.data-export-wrap {
+  position: relative;
+}
+.toolbar-actions button.accent-btn {
+  border-color: #6b531c;
+  color: #ffd166;
+}
+.toolbar-actions button.accent-btn:hover:not(:disabled) {
+  border-color: #f0a202;
+  color: #f0a202;
+}
+.data-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 248px;
+  padding: 10px;
+  border: 1px solid #3d3d3d;
+  border-radius: 7px;
+  background: #1d1d1d;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 60%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.data-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.data-menu-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #9e9e9e;
+}
+.mini-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: #121212;
+  border: 1px solid #2e2e2e;
+}
+.mini-seg button {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #bdbdbd;
+  font-size: 11.5px;
+}
+.mini-seg button.active {
+  background: #f0a202;
+  color: #161616;
+  font-weight: 600;
+}
+.menu-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #d6d6d6;
+  cursor: pointer;
+}
+.menu-check.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.menu-check input {
+  margin: 0;
+  accent-color: #f0a202;
+}
+.data-menu-sep {
+  height: 1px;
+  background: #2f2f2f;
+}
+.data-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.row-title {
+  font-size: 12px;
+  color: #e6e6e6;
+}
+.row-btns {
+  display: flex;
+  gap: 4px;
+}
+.row-btns button {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.overlay-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.overlay-btns button {
+  padding: 5px 6px;
+  font-size: 11.5px;
+}
+.data-menu-error {
+  margin: 0;
+  font-size: 11px;
+  color: #ff8d8d;
+  line-height: 1.4;
 }
 .canvas-stage {
   position: relative;

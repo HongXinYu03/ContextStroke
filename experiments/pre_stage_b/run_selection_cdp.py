@@ -16,13 +16,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "experiments" / "pre_stage"))
+for _p in (
+    str(REPO_ROOT / "experiments" / "pre_stage_a"),
+    str(REPO_ROOT / "experiments" / "pre_stage"),
+    str(REPO_ROOT / "experiments" / "pre_stage_b_enhanced"),
+):
+    if Path(_p).is_dir() and _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from config import discover_browser_ws_url  # noqa: E402
 from evaluate import extract_json_from_text  # noqa: E402
 from run_gemini_web_cdp import (  # noqa: E402
     CDPClient,
     GEMINI_URL,
-    discover_browser_ws_url,
     fill_prompt_and_send,
     upload_images_via_cdp,
     wait_for_composer,
@@ -34,9 +40,12 @@ from evaluate_b import OUTPUT_ROOT, normalize_option  # noqa: E402
 from prompts_b import build_selection_prompt, build_tournament_prelim_prompt  # noqa: E402
 
 DEFAULT_MODEL = "gemini_web_auto"
-DEFAULT_CONDITIONS = ["S-b", "S-c", "S-a"]
+DEFAULT_CONDITIONS = ["S-b", "S-c", "S-a", "S-d", "S-e"]
 DEFAULT_INTENTS = ["intent_free", "intent_guided"]
 DEFAULT_PERMS = ["perm_1", "perm_2"]
+MASK_CONDITIONS = {"S-d", "S-e"}
+TEXT_CONDITIONS = {"S-c", "S-e"}
+MAX_GEMINI_IMAGES = 10
 
 
 def run_single_chat(
@@ -62,24 +71,34 @@ def run_single_chat(
     raise RuntimeError("Unreachable")
 
 
-def run_grid_task(
-    cdp: CDPClient,
-    sid: str,
+def plan_grid_task(
+    output_root: Path,
+    manifest: dict,
     st: dict,
     condition: str,
     intent_mode: str,
     perm_name: str,
-    model_name: str,
-) -> bool:
+) -> tuple[list[Path], str, dict[str, str]]:
     stroke_id = st["stroke_id"]
-    sdir = OUTPUT_ROOT / "strokes" / stroke_id
+    sdir = output_root / "strokes" / stroke_id
     perm = st["permutations"][perm_name]
     opt_to_cand: dict[str, str] = perm["option_to_cand"]
     options = [f"#{i + 1}" for i in range(len(perm["order"]))]
 
+    is_mask = condition in MASK_CONDITIONS
     ref_img = sdir / "stroke_6px.png"
-    grid_imgs = [sdir / "grids" / perm_name / fname for fname in perm["grid_pages"]]
-    images = [ref_img] + grid_imgs
+    if is_mask:
+        mask_ref_img = sdir / "mask_stroke_6px.png"
+        grid_imgs = [sdir / "grids_mask" / perm_name / fname for fname in perm["grid_pages"]]
+        images = [ref_img, mask_ref_img] + grid_imgs
+    else:
+        grid_imgs = [sdir / "grids" / perm_name / fname for fname in perm["grid_pages"]]
+        images = [ref_img] + grid_imgs
+
+    if len(images) > MAX_GEMINI_IMAGES:
+        raise ValueError(
+            f"{condition}/{stroke_id} requires {len(images)} images (> {MAX_GEMINI_IMAGES} limit)"
+        )
 
     cand_map = {c["cand_id"]: c for c in st["candidates"]}
     opt_descs = {opt: cand_map[cid]["occlusion_text"] for opt, cid in opt_to_cand.items()}
@@ -90,7 +109,26 @@ def run_grid_task(
         options,
         len(images),
         user_intent=st["annotations"].get("intent_guided_prompt", ""),
-        option_descriptions=opt_descs if condition == "S-c" else None,
+        option_descriptions=opt_descs if condition in TEXT_CONDITIONS else None,
+        color_legend=manifest.get("color_legend_shuffled") if is_mask else None,
+    )
+    return images, prompt_text, opt_to_cand
+
+
+def run_grid_task(
+    cdp: CDPClient,
+    sid: str,
+    output_root: Path,
+    manifest: dict,
+    st: dict,
+    condition: str,
+    intent_mode: str,
+    perm_name: str,
+    model_name: str,
+) -> bool:
+    stroke_id = st["stroke_id"]
+    images, prompt_text, opt_to_cand = plan_grid_task(
+        output_root, manifest, st, condition, intent_mode, perm_name
     )
 
     t0 = time.time()
@@ -98,7 +136,7 @@ def run_grid_task(
     elapsed = time.time() - t0
     pred = extract_json_from_text(raw_text)
 
-    run_dir = OUTPUT_ROOT / "runs" / model_name / condition / intent_mode / stroke_id / perm_name
+    run_dir = output_root / "runs" / model_name / condition / intent_mode / stroke_id / perm_name
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "prompt.txt").write_text(prompt_text, encoding="utf-8")
     (run_dir / "raw_response.txt").write_text(raw_text, encoding="utf-8")
@@ -124,6 +162,7 @@ def run_grid_task(
 def run_tournament_task(
     cdp: CDPClient,
     sid: str,
+    output_root: Path,
     st: dict,
     intent_mode: str,
     perm_name: str,
@@ -132,14 +171,14 @@ def run_tournament_task(
 ) -> bool:
     """S-a: independent high-res 6px images via 2-round tournament (<= 9 images/chat)."""
     stroke_id = st["stroke_id"]
-    sdir = OUTPUT_ROOT / "strokes" / stroke_id
+    sdir = output_root / "strokes" / stroke_id
     perm = st["permutations"][perm_name]
     opt_to_cand: dict[str, str] = perm["option_to_cand"]
     options = [f"#{i + 1}" for i in range(len(perm["order"]))]
     ref_img = sdir / "stroke_6px.png"
     user_intent = st["annotations"].get("intent_guided_prompt", "")
 
-    run_dir = OUTPUT_ROOT / "runs" / model_name / "S-a" / intent_mode / stroke_id / perm_name
+    run_dir = output_root / "runs" / model_name / "S-a" / intent_mode / stroke_id / perm_name
     prelim_dir = run_dir / "prelims"
     prelim_dir.mkdir(parents=True, exist_ok=True)
 
@@ -220,31 +259,55 @@ def run_tournament_task(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Pre-Stage B selection benchmark on Web Gemini via Chrome CDP.")
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_ROOT)
     parser.add_argument("--cdp-url", default=None)
     parser.add_argument("--model-name", default=DEFAULT_MODEL)
     parser.add_argument("--conditions", nargs="+", default=DEFAULT_CONDITIONS)
     parser.add_argument("--intents", nargs="+", default=DEFAULT_INTENTS)
     parser.add_argument("--perms", nargs="+", default=DEFAULT_PERMS)
+    parser.add_argument("--strokes", nargs="+", default=None)
     parser.add_argument("--delay", type=float, default=4.0)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    manifest = json.loads((OUTPUT_ROOT / "manifest.json").read_text(encoding="utf-8"))
+    output_root: Path = args.output_dir
+    manifest = json.loads((output_root / "manifest.json").read_text(encoding="utf-8"))
     active_strokes = [s for s in manifest["strokes"] if s.get("active", True)]
+    if args.strokes:
+        allowed = set(args.strokes)
+        active_strokes = [s for s in active_strokes if s["stroke_id"] in allowed]
 
     tasks: list[tuple[str, str, dict, str]] = []
     for cond in args.conditions:
         for intent in args.intents:
             for st in active_strokes:
                 for perm in args.perms:
-                    pred_p = OUTPUT_ROOT / "runs" / args.model_name / cond / intent / st["stroke_id"] / perm / "pred.json"
+                    pred_p = output_root / "runs" / args.model_name / cond / intent / st["stroke_id"] / perm / "pred.json"
                     if not args.force and pred_p.is_file():
                         continue
                     tasks.append((cond, intent, st, perm))
 
+    if args.dry_run:
+        print(f"[DRY-RUN] Validating {len(tasks)} pending Pre-Stage B tasks in {output_root}...")
+        for idx, (cond, intent, st, perm) in enumerate(tasks, start=1):
+            if cond == "S-a":
+                print(f"  [{idx}/{len(tasks)}] {cond} | {intent} | {st['stroke_id']} | {perm} -> tournament")
+            else:
+                imgs, prompt, _ = plan_grid_task(output_root, manifest, st, cond, intent, perm)
+                missing = [str(p) for p in imgs if not p.is_file()]
+                if missing:
+                    raise SystemExit(f"Missing image files: {missing}")
+                print(
+                    f"  [{idx}/{len(tasks)}] {cond} | {intent} | {st['stroke_id']} | {perm} -> "
+                    f"imgs={len(imgs)} (<=10 OK), prompt_chars={len(prompt)}"
+                )
+        print("[DRY-RUN] All checks passed!")
+        return
+
     if not tasks:
         print("All requested Pre-Stage B tasks already completed! Refreshing web report...")
-        build_web()
+        build_web(output_root)
         return
 
     ws_url = discover_browser_ws_url(args.cdp_url)
@@ -267,12 +330,12 @@ def main() -> None:
         for idx, (cond, intent, st, perm) in enumerate(tasks, start=1):
             print(f"\n[{idx}/{len(tasks)}] {cond} | {intent} | {st['stroke_id']} | {perm}")
             if cond == "S-a":
-                run_tournament_task(cdp, sid, st, intent, perm, args.model_name, args.delay)
+                run_tournament_task(cdp, sid, output_root, st, intent, perm, args.model_name, args.delay)
             else:
-                run_grid_task(cdp, sid, st, cond, intent, perm, args.model_name)
+                run_grid_task(cdp, sid, output_root, manifest, st, cond, intent, perm, args.model_name)
             completed += 1
             if last_cond is not None and cond != last_cond:
-                build_web()
+                build_web(output_root)
             last_cond = cond
             if idx < len(tasks):
                 time.sleep(args.delay)
@@ -287,7 +350,7 @@ def main() -> None:
         cdp.close()
         if completed > 0:
             print(f"\nCompleted {completed} tasks. Updating evaluation & static webpage...")
-            build_web()
+            build_web(output_root)
 
 
 if __name__ == "__main__":

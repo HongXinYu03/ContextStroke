@@ -81,6 +81,20 @@ def _intent_block(intent_mode: str, user_intent: str = "") -> str:
     return INTENT_FREE_BLOCK
 
 
+def format_color_legend(color_legend: list[dict] | None) -> str:
+    if not color_legend:
+        return ""
+    lines = [
+        f"- {item['color_name']} ({item['hex']})：{item['object_name']}"
+        for item in color_legend
+    ]
+    lines.append(
+        "（注：深灰暗底 #1c2029 为场景背景墙与地板，不计前景物体；亮红色 6px 线条为引导笔触。"
+        "红线覆盖某色块表面=位于该物体前方；红线在色块边缘中断消失=被该物体遮挡、位于后方。）"
+    )
+    return "【前景物体纯色 Mask 色卡（随机顺序，不代表前后深度）】\n" + "\n".join(lines)
+
+
 def build_selection_prompt(
     condition: str,
     intent_mode: str,
@@ -89,6 +103,7 @@ def build_selection_prompt(
     *,
     user_intent: str = "",
     option_descriptions: dict[str, str] | None = None,
+    color_legend: list[dict] | None = None,
 ) -> str:
     n = len(options)
     valid_str = ", ".join(options)
@@ -119,6 +134,35 @@ def build_selection_prompt(
             for opt in options
         ]
         cand_text = "以下为程序根据场景图层掩膜精确计算的各候选沿笔触方向前后交互序列（“前”=笔触在物体前方可见，“后”=笔触在物体后方被遮挡）：\n" + "\n".join(lines)
+    elif condition == "S-d":
+        layout = (
+            f"共提供 {img_count} 张图像：图 1 为原始真实场景 + 未做遮挡裁切的完整二维 6px 红线笔触参考图（用于理解各物体真实语义与三维结构）；"
+            f"图 2 为前景纯色 Mask 场景 + 完整 6px 红线笔触参考图（用于建立原图物体与纯色色块的一一对应）；"
+            f"图 3 至图 {img_count} 为 2×3 对比网格拼图，每格左上角印有大号编号（{opt_range}），"
+            f"展示全部 {n} 个候选方案在纯色 Mask 场景中的真实遮挡渲染效果（红线覆盖色块表面表示位于前方，在色块边缘中断消失表示被该物体遮挡、位于后方）。"
+        )
+        legend_text = format_color_legend(color_legend)
+        cand_text = (
+            (legend_text + "\n\n") if legend_text else ""
+        ) + "无附加候选文字遮挡序列，请结合图 1 原图语义、图 2 与色卡对应关系及各候选纯色 Mask 视觉证据独立判断。"
+    elif condition == "S-e":
+        layout = (
+            f"共提供 {img_count} 张图像：图 1 为原始真实场景 + 未做遮挡裁切的完整二维 6px 红线笔触参考图（用于理解各物体真实语义与三维结构）；"
+            f"图 2 为前景纯色 Mask 场景 + 完整 6px 红线笔触参考图（用于建立原图物体与纯色色块的一一对应）；"
+            f"图 3 至图 {img_count} 为 2×3 对比网格拼图，每格左上角印有大号编号（{opt_range}），"
+            f"展示全部 {n} 个候选方案在纯色 Mask 场景中的真实遮挡渲染效果。"
+        )
+        legend_text = format_color_legend(color_legend)
+        lines = [
+            f"- {opt}：{(option_descriptions or {}).get(opt, '')}"
+            for opt in options
+        ]
+        seq_text = (
+            "以下为程序根据场景图层掩膜精确计算的各候选沿笔触方向前后交互序列"
+            "（“前”=笔触在物体前方可见，“后”=笔触在物体后方被遮挡）：\n"
+            + "\n".join(lines)
+        )
+        cand_text = f"{legend_text}\n\n{seq_text}" if legend_text else seq_text
     else:
         raise ValueError(f"Unknown condition: {condition}")
 

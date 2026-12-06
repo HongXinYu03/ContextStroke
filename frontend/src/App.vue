@@ -63,8 +63,10 @@ const viewportRef = ref<InstanceType<typeof Viewport> | null>(null)
 const bandColors = ref<BandColorMap>(loadBandColors())
 const pngMenuOpen = ref(false)
 const pngExporting = ref(false)
-const showLayerBorders = ref(true)
-const showGraph = ref(true)
+const orderPreview = ref(false)
+const showLayerBorders = ref(false)
+const showGraph = ref(false)
+const showSolidMask = ref(false)
 const workspaceView = ref<WorkspaceView>('viewport')
 const rightTab = ref<'candidates' | 'graph'>('candidates')
 const graph = ref<SceneGraph | null>(null)
@@ -190,10 +192,14 @@ async function onUpdateMpp(metersPerPixel: number | null) {
   }
 }
 
-function currentDepths(): Record<string, number> {
+const depthsMap = computed<Record<string, number>>(() => {
   const depths: Record<string, number> = {}
   for (const layer of layers.value) depths[layer.id] = layer.depth
   return depths
+})
+
+function currentDepths(): Record<string, number> {
+  return { ...depthsMap.value }
 }
 
 const selectedTrack = computed(
@@ -202,11 +208,15 @@ const selectedTrack = computed(
 
 const canExportPng = computed(() => Boolean(scene.value && !layerBusy.value && !pngExporting.value))
 const canExportStrokePng = computed(() => Boolean(canExportPng.value && selectedTrack.value))
+const canExportStrokeOrder = computed(
+  () => Boolean(scene.value && selectedTrack.value && !layerBusy.value && !pngExporting.value),
+)
 const canExportCandidate = computed(() => Boolean(scene.value && stroke.value.length >= 2 && selectedTrack.value))
 
 async function onExportPng(mode: ExportPngMode) {
   if (!viewportRef.value || !scene.value) return
-  if (mode === 'clean') {
+  const isClean = mode === 'clean' || mode === 'mask-clean'
+  if (isClean) {
     if (!canExportPng.value) return
   } else if (!canExportStrokePng.value || !selectedTrack.value) {
     return
@@ -218,12 +228,29 @@ async function onExportPng(mode: ExportPngMode) {
     const dataUrl = viewportRef.value.exportPng(mode)
     const anchor = document.createElement('a')
     anchor.href = dataUrl
-    const suffix =
-      mode === 'clean' ? 'clean' : `track-${selectedTrack.value?.id ?? '0'}-${mode}`
+    const suffix = isClean ? mode : `track-${selectedTrack.value?.id ?? '0'}-${mode}`
     anchor.download = `${scene.value.id}-${suffix}.png`
     anchor.click()
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '导出 PNG 失败'
+  } finally {
+    pngExporting.value = false
+  }
+}
+
+async function onExportStrokeOrder() {
+  if (!viewportRef.value || !scene.value || !canExportStrokeOrder.value) return
+  pngMenuOpen.value = false
+  pngExporting.value = true
+  error.value = ''
+  try {
+    const dataUrl = viewportRef.value.exportPng('order')
+    const anchor = document.createElement('a')
+    anchor.href = dataUrl
+    anchor.download = `${scene.value.id}-track-${selectedTrack.value?.id ?? '0'}-stroke-order.png`
+    anchor.click()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '导出笔触顺序失败'
   } finally {
     pngExporting.value = false
   }
@@ -715,6 +742,17 @@ watch(depthSignature, (value, previous) => {
       >
         {{ showGraph ? '隐藏场景图' : '显示场景图' }}
       </button>
+      <button
+        type="button"
+        class="border-toggle"
+        :class="{ active: showSolidMask }"
+        :aria-pressed="showSolidMask"
+        :disabled="!scene"
+        :title="showSolidMask ? '切换回原始图层纹理显示' : '在场景中直接以同掩膜高区分度纯色 Mask 显示'"
+        @click="showSolidMask = !showSolidMask"
+      >
+        crop显示
+      </button>
       <div class="modes view-switch" role="group" aria-label="工作区视图">
         <button
           type="button"
@@ -770,6 +808,25 @@ watch(depthSignature, (value, previous) => {
           删除
         </button>
         <button type="button" :disabled="!scene || layerBusy" @click="onExportScene">导出场景</button>
+        <button
+          type="button"
+          class="order-toggle"
+          :class="{ active: orderPreview }"
+          :aria-pressed="orderPreview"
+          :disabled="!selectedTrack"
+          title="用蓝到红渐变显示当前深度候选，并保留笔触与主体的前后关系。绘制过程中仍是白线。"
+          @click="orderPreview = !orderPreview"
+        >
+          笔触顺序预览
+        </button>
+        <button
+          type="button"
+          :disabled="!canExportStrokeOrder"
+          title="导出当前深度候选的笔触顺序渐变，保留与主体的前后遮挡"
+          @click="onExportStrokeOrder"
+        >
+          导出笔触顺序
+        </button>
         <div class="png-export">
           <button
             type="button"
@@ -780,6 +837,7 @@ watch(depthSignature, (value, previous) => {
             导出 PNG
           </button>
           <div v-if="pngMenuOpen" class="png-menu" role="menu">
+            <div class="png-menu-title">原图导出</div>
             <button
               type="button"
               role="menuitem"
@@ -811,6 +869,47 @@ watch(depthSignature, (value, previous) => {
               @click="onExportPng('stroke')"
             >
               仅笔触
+            </button>
+            <div class="png-menu-sep" />
+            <div class="png-menu-title">纯色 Mask 导出</div>
+            <button
+              type="button"
+              role="menuitem"
+              :disabled="!canExportStrokePng"
+              :title="canExportStrokePng ? '各前景主体同掩膜高区分度纯色 + 真遮挡笔触' : '请先选择一条深度候选'"
+              @click="onExportPng('mask-occlude')"
+            >
+              纯色 · 真遮挡
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              :disabled="!canExportStrokePng"
+              :title="canExportStrokePng ? '各前景主体同掩膜高区分度纯色 + 遮挡可辨笔触' : '请先选择一条深度候选'"
+              @click="onExportPng('mask-ghost')"
+            >
+              纯色 · 遮挡可辨
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              title="各前景主体保持原掩膜的纯色分割底图"
+              @click="onExportPng('mask-clean')"
+            >
+              纯色 · 无笔触
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              :disabled="!canExportStrokePng"
+              :title="
+                canExportStrokePng
+                  ? '纯色 Mask 底图 + 完整无遮挡亮红笔触'
+                  : '请先选择一条深度候选'
+              "
+              @click="onExportPng('mask-stroke')"
+            >
+              纯色 · 仅笔触
             </button>
           </div>
         </div>
@@ -850,9 +949,12 @@ watch(depthSignature, (value, previous) => {
           :active-layer-id="activeLayerId"
           :mode="mode"
           :track="selectedTrack"
+          :stroke="stroke"
+          :order-preview="orderPreview"
           :ink-generation="inkGeneration"
           :band-colors="bandColors"
           :show-layer-borders="showLayerBorders"
+          :show-solid-mask="showSolidMask"
           :graph="graph"
           :show-graph="showGraph"
           :edge-filter="graphEdgeFilter"
@@ -869,6 +971,8 @@ watch(depthSignature, (value, previous) => {
           v-if="workspaceView !== 'viewport'"
           :graph="graph"
           :scene-id="scene.id"
+          :depths="depthsMap"
+          :stroke="stroke"
           :edge-filter="graphEdgeFilter"
           :active-node-id="activeNodeId"
           :hover-node-id="hoverNodeId"
@@ -1072,12 +1176,24 @@ watch(depthSignature, (value, previous) => {
   z-index: 20;
   display: flex;
   flex-direction: column;
-  min-width: 120px;
+  min-width: 148px;
   padding: 4px;
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   background: #1f1f1f;
   box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+}
+.png-menu-title {
+  padding: 4px 10px 2px;
+  color: #8f98a6;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.png-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: #333;
 }
 .png-menu button {
   width: 100%;
@@ -1114,6 +1230,10 @@ watch(depthSignature, (value, previous) => {
 }
 .scene-tools button:hover:not(:disabled) {
   border-color: #f0a202;
+}
+.scene-tools button.order-toggle.active {
+  border-color: #f0a202;
+  color: #f0a202;
 }
 .scene-tools button.danger-btn:hover:not(:disabled) {
   border-color: #ff6b6b;

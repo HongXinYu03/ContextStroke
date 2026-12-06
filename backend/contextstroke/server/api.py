@@ -5,14 +5,21 @@ from __future__ import annotations
 import base64
 import math
 import shutil
+from typing import Literal
+from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.background import BackgroundTask
 
-from contextstroke.algorithm.graph import build_scene_graph
+from contextstroke.algorithm.graph import (
+    build_scene_graph,
+    export_relation_matrix,
+    export_relation_triplets,
+    render_graph_overlay_png,
+)
 from contextstroke.algorithm.scene import (
     add_layer,
     annotate_instance,
@@ -118,6 +125,26 @@ class GraphRequest(BaseModel):
     @classmethod
     def depths_are_positive(cls, value: dict[str, int] | None) -> dict[str, int] | None:
         return _check_depths(value)
+
+
+class GraphExportRequest(GraphRequest):
+    format: Literal["matrix", "triplets", "overlay"]
+    scope: Literal["global", "local"] = "global"
+    stroke: list[list[float]] | None = None
+    layer_ids: list[str] | None = None
+    base_style: Literal["orig", "mask"] = "orig"
+    include_depth_levels: bool = False
+    with_stroke: bool = False
+
+    @field_validator("stroke")
+    @classmethod
+    def check_stroke(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
+        for point in value:
+            if len(point) != 2 or not all(math.isfinite(item) for item in point):
+                raise ValueError("笔触点必须是有限的二维坐标")
+        return value
 
 
 class InstanceRequest(GraphRequest):
@@ -280,6 +307,58 @@ def _graph(scene_id: str, depths: dict[str, int] | None) -> dict:
 @app.post("/api/scenes/{scene_id}/graph")
 def post_graph(scene_id: str, body: GraphRequest | None = None) -> dict:
     return _graph(scene_id, body.depths if body else None)
+
+
+@app.post("/api/scenes/{scene_id}/graph/export", response_model=None)
+def post_graph_export(scene_id: str, body: GraphExportRequest) -> dict | Response:
+    try:
+        scene = apply_depths(load_scene(scene_id), body.depths)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="找不到场景") from error
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail=str(error) or "场景清单无法读取") from error
+
+    scope_tag = body.scope
+    depth_tag = "-with-depth" if body.include_depth_levels else ""
+    if body.format == "matrix":
+        payload = export_relation_matrix(
+            scene,
+            scope=body.scope,
+            stroke=body.stroke,
+            layer_ids=body.layer_ids,
+            include_depth_levels=body.include_depth_levels,
+        )
+        payload["filename"] = f"{scene.id}-matrix-{payload['scope']}{depth_tag}.md"
+        return payload
+
+    if body.format == "triplets":
+        payload = export_relation_triplets(
+            scene,
+            scope=body.scope,
+            stroke=body.stroke,
+            layer_ids=body.layer_ids,
+            include_depth_levels=body.include_depth_levels,
+        )
+        payload["filename"] = f"{scene.id}-triplets-{payload['scope']}{depth_tag}.txt"
+        return payload
+
+    png_bytes = render_graph_overlay_png(
+        scene,
+        scope=body.scope,
+        stroke=body.stroke,
+        layer_ids=body.layer_ids,
+        base_style=body.base_style,
+        include_depth_levels=body.include_depth_levels,
+        with_stroke=body.with_stroke,
+    )
+    stroke_tag = "-stroke" if (body.with_stroke and body.stroke and len(body.stroke) >= 2) else ""
+    filename = f"{scene.id}-overlay-{body.base_style}-{scope_tag}{depth_tag}{stroke_tag}.png"
+    encoded = quote(filename)
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
 
 
 @app.patch("/api/scenes/{scene_id}/instances/{instance_id}")

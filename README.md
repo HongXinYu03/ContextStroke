@@ -47,7 +47,10 @@ ContextStroke/
 cd backend
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
+# windows
 .\.venv\Scripts\python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
+# mac os
+./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
 ```
 
 健康检查：`http://127.0.0.1:8001/api/health`

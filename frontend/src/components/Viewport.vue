@@ -6,6 +6,8 @@ import { Line2 } from 'three/addons/lines/Line2.js'
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { bandColor, offColor, type BandColorMap } from '../bands'
+import { MASK_BG_HEX, MASK_STROKE_COLOR, buildLayerMaskColorMap } from '../maskPalette'
+import { strokeOrderVertexColors } from '../strokeOrder'
 import {
   depthBounds,
   depthColorHex,
@@ -15,10 +17,20 @@ import {
 } from '../graphUtils'
 import type { GraphEdgeFilter, GraphNode, LayerModel, SceneGraph, Track, ViewMode } from '../types'
 
-export type ExportPngMode = 'occlude' | 'ghost' | 'clean' | 'stroke'
+export type ExportPngMode =
+  | 'occlude'
+  | 'ghost'
+  | 'clean'
+  | 'stroke'
+  | 'mask-occlude'
+  | 'mask-ghost'
+  | 'mask-clean'
+  | 'mask-stroke'
+  | 'order'
 
 const PLANE_WIDTH = 6
 const SPACING = 0.42
+const DEFAULT_SCENE_BG = 0x141414
 
 type LineStyle = {
   depthTest: boolean
@@ -36,9 +48,12 @@ const props = defineProps<{
   activeLayerId: string | null
   mode: ViewMode
   track: Track | null
+  stroke: number[][]
+  orderPreview: boolean
   inkGeneration: number
   bandColors: BandColorMap
   showLayerBorders: boolean
+  showSolidMask: boolean
   graph: SceneGraph | null
   showGraph: boolean
   edgeFilter: GraphEdgeFilter
@@ -69,6 +84,9 @@ type PlaneRecord = {
   mesh: THREE.Mesh
   border: THREE.LineSegments
   url: string
+  origMaterial: THREE.MeshBasicMaterial
+  maskMaterial: THREE.Material | null
+  maskKey: string
 }
 
 let renderer: THREE.WebGLRenderer | null = null
@@ -206,18 +224,14 @@ function planeZ(layer: LayerModel) {
   return -layer.depth * SPACING - index * 0.02
 }
 
-function disposeMesh(mesh: THREE.Mesh) {
-  mesh.geometry.dispose()
-  const border = mesh.children[0]
-  if (border instanceof THREE.LineSegments) {
-    border.geometry.dispose()
-    const material = border.material
-    if (Array.isArray(material)) material.forEach((item) => item.dispose())
-    else material.dispose()
-  }
-  const material = mesh.material
-  if (Array.isArray(material)) material.forEach((item) => item.dispose())
-  else material.dispose()
+function disposePlaneRecord(record: PlaneRecord) {
+  record.mesh.geometry.dispose()
+  record.border.geometry.dispose()
+  const borderMat = record.border.material
+  if (Array.isArray(borderMat)) borderMat.forEach((item) => item.dispose())
+  else borderMat.dispose()
+  record.origMaterial.dispose()
+  record.maskMaterial?.dispose()
 }
 
 function setBorder(record: PlaneRecord, active: boolean) {
@@ -232,16 +246,75 @@ function syncBorderVisibility() {
   }
 }
 
+function createSolidMaskMaterial(map: THREE.Texture | null, hex: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+      uHasMap: { value: map ? 1 : 0 },
+      uColor: { value: new THREE.Color(hex) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uHasMap;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        if (uHasMap > 0.5 && texture2D(uMap, vUv).a < 0.5) discard;
+        gl_FragColor = vec4(uColor, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+    side: THREE.DoubleSide,
+    depthWrite: true,
+  })
+}
+
+function applyPlaneMaterials(useMask: boolean) {
+  if (!scene) return
+  scene.background = new THREE.Color(useMask ? MASK_BG_HEX : DEFAULT_SCENE_BG)
+  if (!useMask) {
+    for (const record of records.values()) {
+      record.mesh.material = record.origMaterial
+    }
+    return
+  }
+  const maskColors = buildLayerMaskColorMap(props.layers)
+  for (const layer of props.layers) {
+    const record = records.get(layer.id)
+    if (!record) continue
+    const desiredKey = layer.background ? 'bg' : (maskColors.get(layer.id)?.hex ?? '#38bdf8')
+    if (!record.maskMaterial || record.maskKey !== desiredKey) {
+      record.maskMaterial?.dispose()
+      record.maskMaterial = layer.background
+        ? new THREE.MeshBasicMaterial({
+            color: MASK_BG_HEX,
+            side: THREE.DoubleSide,
+            depthWrite: true,
+          })
+        : createSolidMaskMaterial(record.origMaterial.map, desiredKey)
+      record.maskKey = desiredKey
+    }
+    record.mesh.material = record.maskMaterial
+  }
+}
+
 function createPlane(layer: LayerModel): PlaneRecord {
   const place = planePlacement(layer)
   const geometry = new THREE.PlaneGeometry(place.width, place.height)
-  const material = new THREE.MeshBasicMaterial({
+  const origMaterial = new THREE.MeshBasicMaterial({
     map: textureFor(layer.imageUrl),
     alphaTest: 0.5,
     side: THREE.DoubleSide,
     depthWrite: true,
   })
-  const mesh = new THREE.Mesh(geometry, material)
+  const mesh = new THREE.Mesh(geometry, origMaterial)
   mesh.name = layer.id
   const border = new THREE.LineSegments(
     new THREE.EdgesGeometry(geometry),
@@ -249,7 +322,7 @@ function createPlane(layer: LayerModel): PlaneRecord {
   )
   border.position.z = 0.02
   mesh.add(border)
-  return { mesh, border, url: layer.imageUrl }
+  return { mesh, border, url: layer.imageUrl, origMaterial, maskMaterial: null, maskKey: '' }
 }
 
 function syncPlanes() {
@@ -258,7 +331,7 @@ function syncPlanes() {
   for (const [id, record] of records) {
     if (alive.has(id)) continue
     planes.remove(record.mesh)
-    disposeMesh(record.mesh)
+    disposePlaneRecord(record)
     records.delete(id)
   }
   for (const layer of props.layers) {
@@ -266,7 +339,7 @@ function syncPlanes() {
     if (!record || record.url !== layer.imageUrl) {
       if (record) {
         planes.remove(record.mesh)
-        disposeMesh(record.mesh)
+        disposePlaneRecord(record)
       }
       record = createPlane(layer)
       records.set(layer.id, record)
@@ -284,6 +357,7 @@ function syncPlanes() {
     record.mesh.visible = layer.visible
     setBorder(record, layer.id === props.activeLayerId)
   }
+  applyPlaneMaterials(props.showSolidMask)
   if (hitPlane) {
     const { width, height } = worldSize()
     hitPlane.geometry.dispose()
@@ -542,12 +616,15 @@ function defaultLineStyle(dashed: boolean): LineStyle {
   }
 }
 
-function addLine(positions: number[], color: number, style: LineStyle) {
+function addLine(positions: number[], color: number, style: LineStyle, vertexColors?: number[]) {
   if (!renderer || positions.length < 6) return
   const geometry = new LineGeometry()
   geometry.setPositions(positions)
+  const colored = Boolean(vertexColors && vertexColors.length === positions.length)
+  if (colored && vertexColors) geometry.setColors(vertexColors)
   const material = new LineMaterial({
-    color,
+    color: colored ? 0xffffff : color,
+    vertexColors: colored,
     linewidth: style.linewidth,
     depthTest: style.depthTest,
     depthWrite: false,
@@ -595,6 +672,74 @@ function strokeDepth(slotDepth: number) {
   return props.mode === 'draw' ? 0 : slotDepth
 }
 
+function orderColorBySample(track: Track): Map<number, [number, number, number]> {
+  const bySample = new Map<number, { x: number; y: number }>()
+  for (const segment of track.segments) {
+    for (const point of segment.points) bySample.set(point.sample, { x: point.x, y: point.y })
+  }
+  const ordered = [...bySample.entries()].sort((left, right) => left[0] - right[0])
+  const colors = strokeOrderVertexColors(ordered.map((entry) => [entry[1].x, entry[1].y]))
+  const byColor = new Map<number, [number, number, number]>()
+  ordered.forEach((entry, index) => {
+    byColor.set(entry[0], [
+      colors[index * 3] ?? 1,
+      colors[index * 3 + 1] ?? 1,
+      colors[index * 3 + 2] ?? 1,
+    ])
+  })
+  return byColor
+}
+
+function orderPointColor(rgb: [number, number, number]): number {
+  return new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.LinearSRGBColorSpace).getHex()
+}
+
+function drawOrderTrack(track: Track) {
+  /** Current candidate depths stay; only the band color is replaced by draw order. */
+  const colors = orderColorBySample(track)
+  for (const segment of track.segments) {
+    const positions: number[] = []
+    const vertexColors: number[] = []
+    for (const point of segment.points) {
+      const world = pixelToWorld(point.x, point.y, point.slotDepth)
+      positions.push(world.x, world.y, world.z)
+      const rgb = colors.get(point.sample) ?? [1, 1, 1]
+      vertexColors.push(rgb[0], rgb[1], rgb[2])
+    }
+    const dashed = segment.relation === 'off'
+    if (segment.points.length === 1) {
+      const only = segment.points[0]
+      if (only) {
+        addDot(only.x, only.y, only.slotDepth, orderPointColor(colors.get(only.sample) ?? [1, 1, 1]), {
+          depthTest: true,
+          transparent: false,
+          renderOrder: 0,
+        })
+      }
+    } else {
+      addLine(
+        positions,
+        0xffffff,
+        {
+          depthTest: true,
+          dashed,
+          transparent: dashed,
+          renderOrder: 0,
+          linewidth: 4,
+        },
+        vertexColors,
+      )
+    }
+  }
+  for (const point of track.breaks) {
+    addDot(point.x, point.y, 0.15, 0xff5a5a, {
+      depthTest: true,
+      transparent: false,
+      renderOrder: 0,
+    })
+  }
+}
+
 function drawLive() {
   if (livePoints.length === 1) {
     const only = livePoints[0]
@@ -634,7 +779,7 @@ function drawTrack(track: Track) {
   for (const point of track.breaks) addDot(point.x, point.y, props.mode === 'draw' ? 0 : 0.15, 0xff5a5a)
 }
 
-function drawTrackGeometryOnly(track: Track) {
+function drawTrackGeometryOnly(track: Track, color = 0xffffff) {
   /** Scene layers stay; stroke is one flat path — no on/off, no occlusion. */
   const bySample = new Map<number, { x: number; y: number }>()
   for (const segment of track.segments) {
@@ -647,7 +792,7 @@ function drawTrackGeometryOnly(track: Track) {
   if (ordered.length === 1) {
     const only = ordered[0]
     if (only) {
-      addDot(only.x, only.y, 0, 0xffffff, {
+      addDot(only.x, only.y, 0, color, {
         depthTest: false,
         transparent: false,
         renderOrder: 10,
@@ -660,7 +805,7 @@ function drawTrackGeometryOnly(track: Track) {
     const world = pixelToWorld(point.x, point.y, 0)
     positions.push(world.x, world.y, world.z)
   }
-  addLine(positions, 0xffffff, {
+  addLine(positions, color, {
     depthTest: false,
     dashed: false,
     transparent: false,
@@ -669,7 +814,7 @@ function drawTrackGeometryOnly(track: Track) {
   })
 }
 
-function drawTrackForExport(track: Track, mode: ExportPngMode) {
+function drawTrackForExport(track: Track, mode: 'occlude' | 'ghost') {
   const ghost = mode === 'ghost'
   if (ghost) {
     for (const segment of track.segments) {
@@ -787,7 +932,17 @@ function exportPng(mode: ExportPngMode): string {
   if (!renderer || !scene || !camera || !controls) {
     throw new Error('视口尚未就绪')
   }
-  if (mode !== 'clean' && !props.track) {
+  const isOrder = mode === 'order'
+  const isMask = mode.startsWith('mask-')
+  const baseMode = (isOrder ? 'order' : isMask ? mode.slice(5) : mode) as
+    | 'occlude'
+    | 'ghost'
+    | 'clean'
+    | 'stroke'
+    | 'order'
+  if (isOrder) {
+    if (!props.track) throw new Error('请先选择一条深度候选')
+  } else if (baseMode !== 'clean' && !props.track) {
     throw new Error('请先选择一条深度候选')
   }
 
@@ -806,7 +961,10 @@ function exportPng(mode: ExportPngMode): string {
   }
   const graphWasVisible = graphGroup.visible
   graphGroup.visible = false
+
   try {
+    applyPlaneMaterials(isMask)
+
     const frame = exportContentFrame()
     const { width, height } = exportPixelSize(frame)
     renderer.setPixelRatio(1)
@@ -819,16 +977,20 @@ function exportPng(mode: ExportPngMode): string {
     applyContentFrustum(frame)
     controls.update()
     clearStrokes()
-    if (mode === 'stroke' && props.track) {
-      drawTrackGeometryOnly(props.track)
+    if (isOrder && props.track) {
+      drawOrderTrack(props.track)
       updateLineResolution()
-    } else if (mode !== 'clean' && props.track) {
-      drawTrackForExport(props.track, mode)
+    } else if (baseMode === 'stroke' && props.track) {
+      drawTrackGeometryOnly(props.track, isMask ? MASK_STROKE_COLOR : 0xffffff)
+      updateLineResolution()
+    } else if ((baseMode === 'occlude' || baseMode === 'ghost') && props.track) {
+      drawTrackForExport(props.track, baseMode)
       updateLineResolution()
     }
     renderer.render(scene, camera)
     return renderer.domElement.toDataURL('image/png')
   } finally {
+    applyPlaneMaterials(props.showSolidMask)
     for (const [id, record] of records) {
       record.border.visible = borderWas.get(id) ?? props.showLayerBorders
     }
@@ -852,6 +1014,10 @@ function syncStroke() {
   clearStrokes()
   if (drawing) {
     drawLive()
+    return
+  }
+  if (props.orderPreview && props.track) {
+    drawOrderTrack(props.track)
     return
   }
   if (props.track) {
@@ -1105,7 +1271,7 @@ onBeforeUnmount(() => {
   controls?.dispose()
   clearStrokes()
   clearGraph()
-  for (const record of records.values()) disposeMesh(record.mesh)
+  for (const record of records.values()) disposePlaneRecord(record)
   records.clear()
   for (const texture of textures.values()) texture.dispose()
   textures.clear()
@@ -1118,13 +1284,17 @@ watch(
     props.layers
       .map(
         (layer) =>
-          `${layer.id}:${layer.depth}:${layer.imageUrl}:${layer.x}:${layer.y}:${layer.scale}:${layer.visible ? 1 : 0}`,
+          `${layer.id}:${layer.depth}:${layer.imageUrl}:${layer.x}:${layer.y}:${layer.scale}:${layer.visible ? 1 : 0}:${layer.background ? 1 : 0}`,
       )
       .join('|'),
   () => {
     syncPlanes()
     syncGraph()
   },
+)
+watch(
+  () => props.showSolidMask,
+  () => applyPlaneMaterials(props.showSolidMask),
 )
 watch(
   () => props.activeLayerId,
@@ -1143,6 +1313,10 @@ watch(
   () => props.track,
   () => syncStroke(),
   { deep: true },
+)
+watch(
+  () => [props.orderPreview, props.stroke] as const,
+  () => syncStroke(),
 )
 watch(
   () => props.bandColors,

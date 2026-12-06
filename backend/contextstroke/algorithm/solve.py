@@ -32,7 +32,7 @@ def solve(
     *,
     spacing: float = 0.1,
     maximum: int = 4000,
-    max_tracks: int = 128,
+    max_tracks: int = 256,
 ) -> dict:
     resampled = resample_2d(stroke, spacing, maximum)
     if resampled is None:
