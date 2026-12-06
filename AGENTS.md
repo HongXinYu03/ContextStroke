@@ -6,7 +6,7 @@
 
 把 2D 笔触映射到预分割 PNG 图层组成的 **2.5D 场景**：判前后，枚举离散深度带候选（不做三维曲线重建）。
 
-灵感：Skippy（on/off、深度候选）+ 分层平面展示。后续可能接 VLM。
+灵感：Skippy（on/off、深度候选）+ 分层平面展示。深度候选可交给本机 Qwen-VL 按可选条件选优。
 
 算法说明（概念 + 例子，非 Agent 备忘）：`docs/algorithm.md`。
 
@@ -35,9 +35,10 @@ backend/contextstroke/
     types.py          # Hit / Sample / Slot / Run
     graph/            # 3D 场景图：instances（连通分量实例）· raster（掩膜重叠）· build（无向反对称边）· export（矩阵/三元组/叠图导出）· types
     scene/            # 清单、图层编辑、实例标注、导入导出 zip
-  server/api.py       # HTTP；算法不依赖 FastAPI
+  vlm/                # 可选条件选优：渲染、Prompt 拼装、解析。推理复用 Qwen_test 的 transformers 加载，不走 vLLM
+  server/api.py       # HTTP；算法不依赖 FastAPI。`/api/vlm/status|select|runs/...`
 frontend/src/
-  App.vue · api.ts · graphUtils.ts · components/{Viewport,LayerPanel,CandidatePanel,SceneGraphCanvas,GraphPanel}
+  App.vue · api.ts · vlmSettings.ts · graphUtils.ts · components/{Viewport,LayerPanel,CandidatePanel,VlmDebugModal,SceneGraphCanvas,GraphPanel}
 ```
 
 ## 求解流水线
@@ -89,10 +90,19 @@ frontend/src/
 - **度量尺寸**：支持场景级 `meters_per_pixel` 或单实例手填宽/高（米）；未手填时由已标注实例的中位数 `米/像素` 自动估算其余实例。
 - **VLM 场景图三种导出**（`POST /api/scenes/{id}/graph/export` 及 `SceneGraphCanvas` 工具栏「导出图数据 ▾」）：按非背景图层合并（如左右两只拖鞋合为 `拖鞋`），支持 `global` 全场景或 `local` 当前笔触局部（命中层 + 1 跳重叠邻近层），可选附带深度编号 `(d=k)`（默认关闭），导出 **二维关系矩阵（`.md` / 复制）**、**关系三元组（`.txt` / 复制）** 与 **场景叠图 PNG**（支持原图 / 纯色 Mask 双底图，默认无笔触、可选叠印当前笔触红线）。
 
+## VLM 选优
+
+- 松笔仍只走 `POST /api/solve`。选优是另一次 `POST /api/vlm/select`，请求体是条件开关，不是策略名。
+- 始终发送无遮挡参考图和 2×3 真遮挡拼图。可选：笔触顺序图（落笔蓝到抬笔红，无遮挡）、遮挡序列、直接遮挡三元组、`triplet_depth`、`scene_scope`、场景叠图、纯色候选、8 类意图守则。
+- 右侧只保留条件勾选。提示词在调试抽屉里编辑；文本框非空时下一次选优原样发送，留空则按勾选自动生成。
+- 模型看到的红线约 6px（画在最终分辨率上）。候选用 `trackSignature` 对回前端，不要只靠 `"1"…"N"`。
+- 推理复用 `Qwen_test`：进程内 `Qwen3VLForConditionalGeneration`（transformers 4.57.6，`miniconda3/envs/sv`），权重 `modelscope/models/Qwen3-VL-8B`。用 `CUDA_VISIBLE_DEVICES` 只占一张空闲 4090。不安装 vLLM。
+- 调试图在内存 LRU，`GET /api/vlm/runs/{id}/images/{index}`。上游不可达时 `GET /api/vlm/status` 仍返回 200。
+
 ## 前端交互备忘
 
 - **场景图三视图联动**：顶栏支持 `场景 / 分栏 / 拓扑图` 切换与 `隐藏场景图 / 显示场景图` 开关（位于 `显示边框` 旁，启动默认关闭）；右侧栏支持 `深度候选 | 场景图` 页签切换。3D 视口叠加节点球、3D 空间边与 `pointer-events: none` 投影标签（绘制模式不拦截画笔，导出 PNG 自动隐藏）；独立 2D SVG 拓扑图支持空间坐标 / 深度分层布局、缩放平移与导出 SVG / PNG / JSON；右侧 `GraphPanel` 支持行内编辑类别、度量宽/高与场景 `米/像素`。
-- **场景重命名与删除**：顶栏场景选择器旁提供 `重命名`（`PATCH /api/scenes/{id}`，同步修改 `backend/scenes/<id>` 文件夹名与 `manifest.json`，支持中文文件夹名与 URL 编码）与 `删除`（`DELETE /api/scenes/{id}`，删除文件夹且不会自动复活 `blocks`）。
+- **场景菜单**：顶栏场景选择器旁的 `场景` 菜单里提供重命名、删除、导入导出、笔触顺序和 PNG 导出。`重命名`（`PATCH /api/scenes/{id}`，同步修改 `backend/scenes/<id>` 文件夹名与 `manifest.json`，支持中文文件夹名与 URL 编码）与 `删除`（`DELETE /api/scenes/{id}`，删除文件夹且不会自动复活 `blocks`）。
 
 - 图层面板「隐藏 / 显示」：仅前端 `LayerModel.visible`，不写清单；`applyScene` 保留本地可见性；视口与调整点选跳过隐藏层；**求解仍用全部图层掩膜**。  
 - 深度带 / 空白颜色：深度带默认按序号用黄金角色相拉开；空白（可跨层）默认可改；深度候选图例可点选改色（含空白），写入 `localStorage`。观察模式下笔触做深度测试；**重采样间距只影响采样密度，不负责三维遮挡**。  

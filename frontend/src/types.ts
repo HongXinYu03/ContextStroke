@@ -144,3 +144,103 @@ export type SceneGraph = {
 
 export type WorkspaceView = 'viewport' | 'split' | 'graph'
 export type GraphEdgeFilter = 'all' | 'occluded' | 'selected'
+
+export type VlmScope = 'global' | 'local'
+
+export type VlmFlags = {
+  user_intent: string
+  stroke_order: boolean
+  occlusion_text: boolean
+  scene_triplets: boolean
+  triplet_depth: boolean
+  scene_scope: VlmScope
+  scene_overlay: boolean
+  solid_mask: boolean
+  intent_rules: boolean
+  autoRun: boolean
+  usePromptDraft: boolean
+  promptDraft: string
+  promptSeed: number | null
+}
+
+export type VlmConditionMeta = {
+  id: string
+  name: string
+  description: string
+}
+
+export type VlmPreset = {
+  id: string
+  name: string
+  description: string
+  flags: Partial<VlmFlags>
+}
+
+export type VlmStatus = {
+  configured: boolean
+  reachable: boolean
+  error: string | null
+  base_url: string
+  model: string
+  available_models: string[]
+  conditions: VlmConditionMeta[]
+  presets: VlmPreset[]
+}
+
+export type VlmTopItem = {
+  rank: number
+  option: string
+  track_id: string
+  signature: string
+  plausibility_score: number | null
+  is_physically_plausible: boolean | null
+  perceived_behavior: string
+  reason: string
+}
+
+export type VlmEliminatedItem = {
+  option: string
+  track_id: string
+  signature: string
+  reason: string
+}
+
+export type VlmDebugImage = {
+  index: number
+  label: string
+  url: string
+  width: number
+  height: number
+}
+
+export type VlmSelectResult = {
+  status: 'ok' | 'single_candidate' | 'no_candidates' | 'parse_error'
+  message?: string
+  run_id: string | null
+  intent_mode: string
+  model: string | null
+  total_candidates: number
+  evaluated_candidates: number
+  truncated_from: number | null
+  best_track_id: string | null
+  best_signature: string | null
+  best_option: string | null
+  top3: VlmTopItem[]
+  inferred_intent: string
+  selection_rationale: string
+  eliminated: VlmEliminatedItem[]
+  parse_warnings: string[]
+  occlusion_direction: string | null
+  usage: { prompt_tokens: number | null; completion_tokens: number | null; total_tokens: number | null } | null
+  timing_ms: { solve: number; render: number; vlm: number; total: number }
+  debug: {
+    seed: number
+    option_to_track_id: Record<string, string>
+    option_to_signature: Record<string, string>
+    images: VlmDebugImage[]
+    prompt: string
+    thinking: string | null
+    raw_response: string
+    parsed_json: unknown
+  } | null
+}

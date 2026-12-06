@@ -17,7 +17,11 @@ export default defineConfig({
     port: 5174,
     strictPort: true,
     proxy: {
-      '/api': { target: 'http://127.0.0.1:8001' },
+      '/api': {
+        target: process.env.VITE_API_TARGET || 'http://127.0.0.1:8001',
+        timeout: 180000,
+        proxyTimeout: 180000,
+      },
     },
   },
 })

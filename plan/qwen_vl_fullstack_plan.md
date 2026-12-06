@@ -1,8 +1,44 @@
 # ContextStroke × Qwen-VL 前后端全栈服务搭建规划书
 
-> **文档定位**：本文档为面向执行型开发 Agent（或多人并行协作）的**完整技术规格与实施规划书**，目标是将 ContextStroke 从「纯几何离散深度求解 + 离线 Chrome CDP 实验脚本」升级为「**前端交互 → 后端求解/渲染/编排 → 自部署 Qwen-VL（OpenAI 兼容接口）实时选优 → 前端可视化高亮与调试**」的端到端全栈服务。
+> **2026-12-06 起，策略下拉不再是主接口。** 选优固定发送无遮挡参考图和全部深度候选拼图，其余材料（笔触顺序图、遮挡序列、场景三元组、深度编号、叠图、纯色 Mask、意图守则）按开关组合。`s_c` 和 `candidate8` 只作为预设按钮。实现以 `backend/contextstroke/vlm/` 和 `POST /api/vlm/select` 的条件字段为准。下文里把 `strategy` 枚举当作必做接口的段落，按这段说明读。
 >
-> **阅读前提**：实施前请先通读仓库根目录 [AGENTS.md](../AGENTS.md) 与 [README.md](../README.md)，遵循现有代码风格与约束（中文 UI 文案、英文代码标识符、算法核心不依赖 FastAPI、不擅自 `git commit/push`、改动同步更新 `AGENTS.md`）。
+> **同一天：不安装、不启动 vLLM。** 推理复用 `Qwen_test` 已跑通的进程内路径：`transformers` 的 `Qwen3VLForConditionalGeneration` + `AutoProcessor`，权重 `/home/ubuntu/workspace/HXY/modelscope/models/Qwen3-VL-8B`，加载参数与 `Qwen_test/stroke_element_detect.py` 一致（bf16、`sdpa`、`local_files_only`、多图后接整段文本、`generate`）。模型常驻 ContextStroke 后端进程。下文里的 `vllm serve`、`VLM_BASE_URL=http://127.0.0.1:8000/v1` 和 OpenAI 兼容客户端都不再执行。
+
+> **文档定位**：本文档为面向执行型开发 Agent（或多人并行协作）的**完整技术规格与实施规划书**，目标是将 ContextStroke 从「纯几何离散深度求解 + 离线 Chrome CDP 实验脚本」升级为「**前端交互 → 后端求解/渲染/编排 → 本机 Qwen3-VL-8B-Instruct（OpenAI 兼容接口）实时选优 → 前端可视化高亮与调试**」的端到端全栈服务。
+>
+> **阅读前提**：实施前请先通读仓库根目录 [AGENTS.md](../AGENTS.md) 与 [README.md](../README.md)，遵循现有代码风格与约束（中文 UI 文案、英文代码标识符、算法核心不依赖 FastAPI、不擅自 `git commit/push`、改动同步更新 `AGENTS.md`）。下文第 0 节是 2026-12-06 在本机核对过的事实，部署参数以该节为准，不要按「远端已经有 vLLM」来写。
+
+---
+
+## 0. 本机环境（2026-12-06 核对）
+
+开发与推理都在这一台机器上。权重已在磁盘上，推理服务还没启动。
+
+| 项 | 本机事实 |
+|---|---|
+| 权重目录 | `/home/ubuntu/workspace/HXY/modelscope/models/Qwen3-VL-8B`（约 17GB，4 个 safetensors 分片） |
+| 模型身份 | **Qwen3-VL-8B-Instruct**（`README.md` 标题；`architectures: Qwen3VLForConditionalGeneration`；`model_type: qwen3_vl`） |
+| 思考模式 | Instruct 检查点。`chat_template.json` 不含 `<think>`，`generation_config.json` 为 `temperature=0.7 / top_p=0.8 / top_k=20`。交互默认关闭思考 |
+| 视觉切块 | `patch_size=16`，`spatial_merge_size=2`，**每个视觉 token 覆盖 32×32 像素**（Qwen2.5-VL 才是 28×28）。`preprocessor_config.json` 的 `shortest_edge=65536`、`longest_edge=16777216` |
+| GPU | 两张 **RTX 4090（24GB）**，PCI `0000:01:00.0` 与 `0000:05:00.0`。单卡装得下 8B bf16；第二张卡留给以后的生成模型或其他任务 |
+| 内存 | 约 124GB |
+| 已装软件 | 系统 Python 有 `transformers 5.13.1`。**没有**正在运行的 vLLM / SGLang / Ollama，也没有安装 vLLM。8000 / 8001 端口空闲 |
+| ContextStroke | 前端 `5174`，后端 `8001`。`solve()` 默认 `max_tracks=256`。先前 `living_room` 实验笔触实际产出 16 / 24 / 32 条，单轮 36 条上限能盖住这些样本 |
+| 历史评测对象 | `experiments/AGENTS.md` 记录的是 **Gemini 网页** 上的 Pre-Stage A/B，不是这个 8B。仓库里没有 `prompt_candidate/` 目录 |
+
+**启动推理服务是 Phase 0，先于任何前端联调。** 需要支持 `Qwen3VLForConditionalGeneration` 的 vLLM（约 0.11 及更新版本）。建议只占一张 4090：
+
+```bash
+vllm serve /home/ubuntu/workspace/HXY/modelscope/models/Qwen3-VL-8B \
+  --served-model-name Qwen3-VL-8B-Instruct \
+  --host 127.0.0.1 --port 8000 \
+  --dtype bfloat16 \
+  --max-model-len 24576 \
+  --limit-mm-per-prompt '{"image": 12}' \
+  --gpu-memory-utilization 0.90
+```
+
+权重约 17GB，0.90 利用率下 KV 余量大约 4–5GB。`--max-model-len 32768` 在单张 4090 上 profiling 容易失败；若 24576 仍失败，降到 `16384`，同时把 `VLM_GRID_CELL_WIDTH=512`、`VLM_GRID_CELL_HEIGHT=342`、`VLM_REF_MAX_SIDE=960`。服务起来后用 `GET http://127.0.0.1:8000/v1/models` 确认 `id` 为 `Qwen3-VL-8B-Instruct`，ContextStroke 的 `VLM_BASE_URL=http://127.0.0.1:8000/v1`，`VLM_MODEL` 可留空走自动发现。
 
 ---
 
@@ -11,23 +47,20 @@
 ### 1.1 现状与痛点
 1. **前端现状**：`frontend/`（Vue 3 + TypeScript + Vite 8 + three.js，`5174` 端口）目前仅调用 `POST /api/solve` 获取按几何代价 `cost = Σ|Δslot|` 排序的全部离散深度候选，用户只能手动逐条点选或导出 JSON/PNG 做离线实验。
 2. **后端现状**：`backend/`（FastAPI + NumPy + Pillow + Pydantic + httpx，`8001` 端口）已具备完整的 2.5D 求解器 `contextstroke/algorithm/solve.py`、3D 场景图构建与导出模块 `contextstroke/algorithm/graph/export.py`（含 `export_relation_triplets`、`export_relation_matrix`、`render_graph_overlay_png` 和纯色 Mask 色板），但尚未接入任何 VLM 推理链路。
-3. **实验结论沉淀**：前期基于 `experiments/pre_stage_b`、`experiments/pre_stage_b_enhanced` 与 `prompt_candidate` 消融实验已经验证：
-   - 不能把精细像素级遮挡判读交给纯视觉 VLM，应由几何求解器完成精确渲染/结构化提取，VLM 负责高层三维空间常识与语义意图选优；
-   - `6px` 亮红线（`RGB(255, 38, 38)`）+ `2×3` 分页对比拼图（编号 `#1..#N`）+ **8 类空间意图软守则 + 场景遮挡信息**（如 `candidate8`、`candidate2`、`candidate3`）在无意图（`intent_free`）选优上表现最佳；
-   - `S-c`（`2×3` 拼图 + 程序自动计算的精确遮挡序列文字）与 `M-c`（纯色 Mask 双参考图 + 色卡 + 遮挡文字）在带明确绘画意图（`intent_guided`）时选优准确率最高；
-   - 随机打乱候选顺序（`option_to_track_id` 映射）是消除 VLM 位置偏差的关键手段。
+3. **实验结论沉淀**（评测对象是 Gemini 网页，见 `experiments/AGENTS.md`；这些策略要迁到本机 Qwen3-VL-8B-Instruct 上重新看数，不能把旧准确率写成这个 8B 的结果）：
+   - 精细像素级遮挡判读交给几何求解器；VLM 负责高层三维空间常识与语义意图选优。Pre-Stage A 在 6px 红线上主体相交 F1 约 90%，段级前后准确率约 39%–45%。
+   - 渲染约定沿用已验证设定：`6px` 亮红线 `RGB(255, 38, 38)`、`2×3` 分页拼图、编号 `#1..#N`、随机 `option_to_track_id` 打乱。
+   - 有意图选优上，图文联合 `S-c`（拼图 + 程序计算的精确遮挡序列）Top-1 到 **50.0%**；纯视觉 `S-a` / `S-b` 有意图 Top-1 只有 0%–16.7%。`M-c`（纯色 Mask + 遮挡文字）是复杂纹理场景的对照策略。
+   - `candidate8` / `candidate2` / `candidate3` 来自仓库外的 `prompt_candidate` 消融（文档曾记 Top-3 78.6%、Top-1 42.9% 等）。**该目录不在本仓库**，执行时必须从原脚本拷贝 Prompt 原文，禁止凭本规划书重写。在 Qwen3-VL-8B 上，`s_c` 与 `candidate8` 并列为一期默认可切换策略，`s_c` 是有意图时的优先推荐。
 
 ### 1.2 本期建设目标
 1. **后端 VLM 编排与 Qwen-VL 对接**：
    - 将原离线实验中的候选渲染、2×3 拼图、精确遮挡序列提取、Prompt 模板与 JSON 解析能力重构沉淀为干净的 `backend/contextstroke/vlm/` 模块（**禁止从 `experiments/` 导入**）；
-   - 通过异步 `httpx` 对接服务器上已部署的 **Qwen-VL OpenAI 兼容接口**（vLLM / SGLang / Ollama 等的 `/v1/chat/completions` 与 `/v1/models`），完整兼容 Qwen2.5-VL / Qwen3-VL（含 `<think>` 推理块、多图 Token 预算控制、`response_format` 降级、重试与取消）。
+   - 通过异步 `httpx` 对接 **本机即将用 vLLM 拉起的** Qwen3-VL-8B-Instruct（OpenAI 兼容 `/v1/chat/completions` 与 `/v1/models`）。客户端仍按 OpenAI Vision 协议编写，以便以后换成更大的 Qwen-VL；对本检查点，思考模式默认关闭，`<think>` / `reasoning_content` 解析只作兼容。
 2. **前端实时选优 + 策略与调试面板**：
    - **两阶段渐进交互**：松笔先秒级返回几何候选（不阻塞 `/api/solve`），再自动或手动触发 `POST /api/vlm/select` 获取 Qwen-VL 推荐的 Top-1 / Top-3、推断空间意图、推荐理由与淘汰清单，并自动联动 3D 视口高亮与切换；
-   - **内置策略与调试面板**：支持选择 Prompt 策略（`candidate8` / `candidate2` / `candidate3` / `s_c` / `m_c` / `s_b` 等）、中英文 Prompt 切换、可选绘画意图输入、双排列换序一致性检测、模型服务状态检查与参数覆盖，以及可视化的「发送图像 / Prompt 原文 / 原始回复与解析 JSON」调试弹窗。
-3. **双模式部署兼容**：
-   - **模式 A（混合部署）**：本机跑前端（`5174`）+ 本机跑后端（`8001`），后端经 HTTP 或 SSH 隧道调用远端 GPU 服务器上的 Qwen-VL；
-   - **模式 B（全量上服务器）**：前端静态产物、ContextStroke 后端与 Qwen-VL 同机部署在 GPU 服务器，通过 FastAPI 托管 `frontend/dist`（单端口方案）或 Nginx 反代供本机浏览器直接访问；
-   - 两种模式仅通过环境变量切换，零代码改动。
+   - **内置策略与调试面板**：一期可选 `s_c`（有意图优先）与 `candidate8`（无意图对照），中文 Prompt；其余策略与英文模板留注册表空位。支持可选绘画意图、双排列换序（默认关）、模型服务状态与参数覆盖，以及「发送图像 / Prompt 原文 / 原始回复与解析 JSON」调试弹窗。
+3. **部署**：日常就在这台 GPU 机器上开发。vLLM 听 `127.0.0.1:8000`，ContextStroke 后端听 `8001`，Vite 开发服务器听 `5174` 并把 `/api` 代理到 `8001`。`CONTEXTSTROKE_SERVE_FRONTEND=1` 的单端口静态托管留给远程演示。另一台电脑要连过来时，再对 `8001`（或 `5174`）做 SSH 隧道；代码侧只改 `VLM_BASE_URL`。
 
 ### 1.3 非目标（本阶段不做，仅预留扩展点）
 - 不改造离线 Chrome CDP 批跑脚本（`experiments/` 目录保持不动）；
@@ -60,8 +93,8 @@ flowchart LR
         CACHE["LRU 缓存<br/>图层画布 & 调试图资产"]
     end
 
-    subgraph GPU["GPU 服务器 (vLLM / SGLang / Ollama)"]
-        QWEN["Qwen-VL Service<br/>GET /v1/models<br/>POST /v1/chat/completions"]
+    subgraph GPU["本机 GPU (vLLM :8000, 单张 RTX 4090)"]
+        QWEN["Qwen3-VL-8B-Instruct<br/>GET /v1/models<br/>POST /v1/chat/completions"]
     end
 
     VP -->|1. POST /api/solve| API
@@ -77,7 +110,7 @@ flowchart LR
     VLM_SVC --> VLM_CLI
     VLM_SVC --> VLM_PAR
     VLM_SVC --> CACHE
-    VLM_CLI -->|HTTPS / HTTP / SSH Tunnel<br/>Base64 Multimodal Payload| QWEN
+    VLM_CLI -->|HTTP 127.0.0.1:8000<br/>Base64 Multimodal Payload| QWEN
 ```
 
 ### 2.2 核心交互时序（两阶段渐进式选优）
@@ -130,7 +163,7 @@ backend/contextstroke/
 │   ├── config.py              # 环境变量配置、默认值、运行时覆盖与脱敏导出
 │   ├── types.py               # 数据结构（Pydantic / Dataclass）
 │   ├── render.py              # 内存级 6px 遮挡渲染、纯色 Mask 渲染、2×3 拼图、像素级遮挡序列计算
-│   ├── prompts.py             # 策略注册表（candidate8/2/3, s_b, s_c, m_b, m_c）与中英双语模板
+│   ├── prompts.py             # 策略注册表。一期中文 s_c 与 candidate8，其余策略留空位
 │   ├── parser.py              # 剥离 <think>、提取 JSON、编号归一化、反映射与容错恢复
 │   ├── client.py              # 异步 OpenAI 兼容多模态客户端（httpx）与健康检查
 │   ├── debug_store.py         # 有界 LRU 内存调试资产存储（run_id -> PNG/JPEG 字节）
@@ -146,16 +179,16 @@ backend/contextstroke/
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `VLM_BASE_URL` | `http://127.0.0.1:8000/v1` | Qwen-VL OpenAI 兼容服务基地址（自动去除末尾 `/`） |
-| `VLM_API_KEY` | `EMPTY` | Bearer Token（本地 vLLM 通常为 `EMPTY`，不可回传前端） |
-| `VLM_MODEL` | `""`（空则启动/请求时自动取 `/v1/models` 第一个） | 部署的模型名称（如 `Qwen/Qwen2.5-VL-7B-Instruct` 或 `Qwen3-VL-32B-Instruct`） |
-| `VLM_TIMEOUT_SEC` | `120` | 单次 VLM 推理读超时（秒） |
+| `VLM_BASE_URL` | `http://127.0.0.1:8000/v1` | 本机 vLLM 的 OpenAI 兼容基地址（自动去除末尾 `/`） |
+| `VLM_API_KEY` | `EMPTY` | Bearer Token（本地 vLLM 用 `EMPTY`，不可回传前端） |
+| `VLM_MODEL` | `""`（空则请求时自动取 `/v1/models` 第一个） | 与 `--served-model-name` 一致时为 `Qwen3-VL-8B-Instruct` |
+| `VLM_TIMEOUT_SEC` | `120` | 单次 VLM 推理读超时（秒）。Instruct 关闭思考后，8B 多图选优预期远小于此值 |
 | `VLM_CONNECT_TIMEOUT_SEC` | `10` | TCP 连接超时（秒） |
 | `VLM_MAX_RETRIES` | `2` | 对 `429/502/503/504`/连接抖动的重试次数 |
-| `VLM_TEMPERATURE` | `0.1` | 默认采样温度（低温度保证选优稳定性） |
-| `VLM_MAX_TOKENS` | `1536` | 默认最大输出 Token（若开启思考模式建议前端/配置调至 `4096`） |
+| `VLM_TEMPERATURE` | `0.1` | 选优稳定性用低温。权重自带的 `generation_config` 是 0.7，请求里必须显式覆盖 |
+| `VLM_MAX_TOKENS` | `1536` | 默认最大输出 Token。本检查点关闭思考，1536 足够装下选优 JSON |
 | `VLM_JSON_MODE` | `auto` | `auto`（先尝试 `json_object`，若服务端 400 拒绝则自动回退纯文本） / `json_object` / `off` |
-| `VLM_ENABLE_THINKING` | `auto` | `auto`（不传 extra_body）/ `false`（传 `chat_template_kwargs: {"enable_thinking": false}`，推荐用于 Qwen3-VL 降延迟）/ `true` |
+| `VLM_ENABLE_THINKING` | `false` | 本机是 Instruct。默认 **不传** `enable_thinking`（模板里没有该开关）。仅当以后换成 Thinking 检查点时才设 `true`，并把 `VLM_MAX_TOKENS` 调到 `4096`。若显式传 `chat_template_kwargs` 得到 400，剥掉该字段重试 |
 | `VLM_IMAGE_FORMAT` | `png` | `png`（默认，无损 6px 红线最清晰）或 `jpeg`（若选 `jpeg`，**强制 `subsampling=0, quality=92`** 防止红线色度发虚） |
 | `VLM_GRID_CELL_WIDTH` | `640` | 2×3 拼图单格宽度（像素，兼顾清晰度与 Qwen-VL 视觉 Token 预算） |
 | `VLM_GRID_CELL_HEIGHT` | `426` | 2×3 拼图单格高度（像素，保持场景纵横比自适应 letterbox 或等比缩放） |
@@ -199,16 +232,16 @@ backend/contextstroke/
 
 | `strategy_id` | 中文名称 | 视觉输入构成 | 文本注入内容 | 实验依据 / 推荐场景 |
 |---|---|---|---|---|
-| `candidate8`（**默认**） | 复杂守则 + 遮挡三元组 | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 8类空间意图详细软守则 + 仅直接遮挡三元组（`export_relation_triplets` 仅保留 `occluded / coplanar_overlap`） | 消融实验 Top-3 (**78.6%**) 与 MRR@3 (**54.2%**) 综合最高 |
-| `candidate2` | 精简守则（纯视觉） | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 8类空间意图精简版软守则（无场景图文字） | 中文消融总 Top-1 (**42.9%**) 最高、Prompt 最短、推理最快 |
-| `candidate3` | 精简守则 + 场景叠图 | 图1: 无遮挡参考图<br>图2: 场景遮挡叠图 (`render_graph_overlay_png`)<br>图3..K: 2×3 原图拼图 | 8类空间意图精简版软守则 | 开放性笔触 Top-1 (**50.0%**) 与换序一致性 (**35.7%**) 最高 |
-| `s_c` | 拼图 + 遮挡序列文字 | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 全部候选精确像素级前后交互序列文字 | **用户输入明确绘画意图时强烈推荐**（Pre-Stage B 意图选优表现最优） |
+| `s_c`（**有意图时优先**） | 拼图 + 遮挡序列文字 | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 全部候选精确像素级前后交互序列文字 | Gemini Pre-Stage B 有意图 Top-1 **50.0%**。迁到本机 8B 后仍作为有意图默认推荐，需重测 |
+| `candidate8`（**无意图时优先**） | 复杂守则 + 遮挡三元组 | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 8类空间意图详细软守则 + 仅直接遮挡三元组（`export_relation_triplets` 仅保留 `occluded / coplanar_overlap`） | 仓库外 `prompt_candidate` 消融里 Top-3 / MRR 综合最高。Prompt 原文必须外置拷贝；在本机 8B 上与 `s_c` 对照，不预设胜负 |
+| `candidate2` | 精简守则（纯视觉） | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 8类空间意图精简版软守则（无场景图文字） | 同上消融中 Prompt 最短。一期可后补 |
+| `candidate3` | 精简守则 + 场景叠图 | 图1: 无遮挡参考图<br>图2: 场景遮挡叠图 (`render_graph_overlay_png`)<br>图3..K: 2×3 原图拼图 | 8类空间意图精简版软守则 | 同上消融中开放笔触与换序一致性较好。一期可后补 |
 | `m_c` | 纯色 Mask + 遮挡序列文字 | 图1: 原图参考图<br>图2: 纯色 Mask 参考图<br>图3..K: 2×3 纯色 Mask 拼图 | 打乱色卡 + 全部候选精确前后交互序列文字 | 背景纹理极其复杂、前景与背景低对比度场景 |
 | `m_b` | 纯色 Mask（纯视觉） | 图1: 原图参考图<br>图2: 纯色 Mask 参考图<br>图3..K: 2×3 纯色 Mask 拼图 | 打乱色卡（无候选文字序列） | 对比纯色 Mask 视觉增强效果 |
 | `s_b` | 纯视觉拼图基准 | 图1: 无遮挡参考图<br>图2..K: 2×3 原图拼图 | 无软守则、无场景图、无遮挡序列 | 消融对比基线 |
 
 **关键模板设计细节**：
-- **双语支持（`lang: "zh" | "en"`）**：所有策略均支持中文（默认，更适配中文图层名与中文用户意图）与英文（对应 `prompt_candidate/runs_en`）。
+- **双语支持（`lang: "zh" | "en"`）**：一期只要求中文（图层名与用户意图都是中文）。英文模板留接口，对应材料在仓库外的 `prompt_candidate/runs_en`，有原文再补。
 - **意图自适应切换**：
   - 当 `user_intent` 为空时，自动填充 `intent_free` 任务目标块（通用三维物理常识与自然纵深层次）；
   - 当 `user_intent` 非空时，自动填充 `intent_guided` 任务目标块（严格以用户指定意图为主导，同时辅以 3D 物理常识）。
@@ -251,7 +284,7 @@ backend/contextstroke/
 2. **Qwen-VL / vLLM 专项兼容处理**：
    - **动态模型发现**：若 `VLM_MODEL` 为空，首次调用或 `/api/vlm/status` 自动请求 `GET {base_url}/models` 取 `data[0].id` 并缓存；
    - **`response_format` 自适应回退**：当 `VLM_JSON_MODE=auto` 且 `enable_thinking != true` 时，优先附带 `"response_format": {"type": "json_object"}`；若上游返回 HTTP 400 且报错提及 `response_format` / `guided_json` / `thinking`，自动去掉该字段重试一次；
-   - **Qwen3-VL Thinking 控制**：当 `enable_thinking == false` 时，透传 `"chat_template_kwargs": {"enable_thinking": false}`（vLLM / SGLang 通用参数；若上游报未知字段 400 则自动剥离重试并记录 warning）；
+   - **思考开关**：本机 Qwen3-VL-8B-Instruct 的 chat template 没有思考块。`VLM_ENABLE_THINKING=false`（默认）时 **不要** 往请求里塞 `chat_template_kwargs`。只有 `enable_thinking=true`（以后换 Thinking 权重）才附加 `"chat_template_kwargs": {"enable_thinking": true}`；若上游 400 且报未知字段，剥掉重试并记 warning。解析器仍要能剥离 `<think>` 和 `message.reasoning_content`，避免换模型时崩。
    - **多图上限诊断**：若上游返回 400 且错误文本包含 `limit-mm-per-prompt`、`At most`、`image` count 超限等关键词，包装为可读的中文错误提示：
      > `上游 Qwen-VL 服务限制了单次请求图片数量（当前需发送 X 张）。请在 GPU 服务器启动 vLLM 时增加参数：--limit-mm-per-prompt '{"image": 12}'，或在前端调试面板减小「最大候选数」。`
    - **上下文超长诊断**：若上游报错 `maximum context length` / `max_model_len`，提示减小拼图分辨率（`VLM_GRID_CELL_WIDTH/HEIGHT`）或调大服务端 `--max-model-len`。
@@ -287,7 +320,7 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
      - `tournament`（推荐默认，仅在 `N > 36` 罕见超复杂笔触时触发）：分批做初赛选出每组 Top-3 晋级，再进决赛单轮输出最终 JSON。
 4. **随机打乱与可选「双排列一致性校验（`dual_perm`）」**：
    - 默认 `shuffle=True`，生成随机 `seed`（或使用请求传入的 `seed` 便于复现），打乱候选并分配 `#1..#N`；
-   - 若用户勾选 `dual_perm=True`（防位置偏差模式）：生成两个保证顺序不同的排列 `perm_1`、`perm_2`，通过 `asyncio.gather` **并发调用两次 Qwen-VL**（若服务器支持批处理，延迟几乎不变）：
+   - 若用户勾选 `dual_perm=True`（防位置偏差模式，默认关）：生成两个保证顺序不同的排列 `perm_1`、`perm_2`，通过 `asyncio.gather` 提交两次请求。单张 4090 上两条上万 token 的多图请求会在 vLLM 里排队，墙钟时间接近两次推理之和，前端要按这个预期显示耗时：
      - 若两次 `best_track_id` 相同 → `consistency.agreed = True`，直接采用；
      - 若不同 → 计算两轮 Top-3 的倒数排名融合分（RRF：`Σ 1/(rank)`，并列优先 `perm_1`），标明 `consistency.agreed = False` 并返回两轮各自的选择供前端展示！
 5. **CPU/IO 隔离**：
@@ -313,12 +346,12 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
   "error": null,
   "provider": "openai_compatible",
   "base_url": "http://127.0.0.1:8000/v1",
-  "model": "Qwen/Qwen2.5-VL-7B-Instruct",
-  "available_models": ["Qwen/Qwen2.5-VL-7B-Instruct"],
+  "model": "Qwen3-VL-8B-Instruct",
+  "available_models": ["Qwen3-VL-8B-Instruct"],
   "api_key_configured": true,
   "allow_client_base_url": false,
   "defaults": {
-    "strategy": "candidate8",
+    "strategy": "s_c",
     "lang": "zh",
     "scene_graph_scope": "local",
     "include_depth_levels": true,
@@ -328,19 +361,19 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
     "max_tokens": 1536,
     "max_candidates": 36,
     "max_images_per_request": 10,
-    "enable_thinking": "auto"
+    "enable_thinking": "false"
   },
   "strategies": [
     {
-      "id": "candidate8",
-      "name": "复杂守则 + 遮挡三元组（推荐）",
-      "description": "8类空间意图详细软守则 + 场景直接遮挡三元组，Top-3 与 MRR 综合最佳",
+      "id": "s_c",
+      "name": "拼图 + 遮挡序列（有意图优先）",
+      "description": "2×3 拼图加上求解器算出的精确前后序列。Gemini 上有意图选优最好，本机 8B 需重测",
       "uses_solid_mask": false,
       "uses_overlay_image": false,
-      "uses_triplets": true,
-      "uses_occlusion_text": false
+      "uses_triplets": false,
+      "uses_occlusion_text": true
     }
-    // ... candidate2, candidate3, s_c, m_c, m_b, s_b
+    // ... candidate8, candidate2, candidate3, m_c, m_b, s_b
   ]
 }
 ```
@@ -352,8 +385,8 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 **Request**:
 ```json
 {
-  "base_url": "http://10.0.0.5:8000/v1",   // 仅当 VLM_ALLOW_CLIENT_BASE_URL=1 时生效，否则忽略或返回 400
-  "model": "Qwen/Qwen2.5-VL-32B-Instruct",
+  "base_url": "http://127.0.0.1:8000/v1",   // 仅当 VLM_ALLOW_CLIENT_BASE_URL=1 时生效，否则忽略或返回 400
+  "model": "Qwen3-VL-8B-Instruct",
   "probe_vision": false                    // 可选：true 时发送一张 32x32 纯色测试图验证多模态通路
 }
 ```
@@ -363,10 +396,10 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 {
   "ok": true,
   "latency_ms": 142,
-  "resolved_model": "Qwen/Qwen2.5-VL-32B-Instruct",
-  "available_models": ["Qwen/Qwen2.5-VL-32B-Instruct"],
+  "resolved_model": "Qwen3-VL-8B-Instruct",
+  "available_models": ["Qwen3-VL-8B-Instruct"],
   "vision_probe_ok": null,
-  "message": "连接成功，已检测到模型 Qwen/Qwen2.5-VL-32B-Instruct"
+  "message": "连接成功，已检测到模型 Qwen3-VL-8B-Instruct"
 }
 ```
 
@@ -381,7 +414,7 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
   "stroke": [[120.5, 310.0], [280.0, 295.2], [450.1, 340.8]],
 
   "user_intent": "丝巾从沙发后方绕过并搭在棕色茶几边缘",
-  "strategy": "candidate8",
+  "strategy": "s_c",
   "lang": "zh",
   "scene_graph_scope": "local",
   "include_depth_levels": true,
@@ -402,10 +435,10 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 {
   "status": "ok",                          // "ok" | "single_candidate" | "no_candidates" | "parse_error"
   "run_id": "a7f9c12e8b04",
-  "strategy": "candidate8",
+  "strategy": "s_c",
   "lang": "zh",
   "intent_mode": "intent_guided",          // "intent_free" | "intent_guided"
-  "model": "Qwen/Qwen2.5-VL-7B-Instruct",
+  "model": "Qwen3-VL-8B-Instruct",
   "total_candidates": 16,
   "evaluated_candidates": 16,
 
@@ -525,84 +558,69 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 
 ---
 
-## 6. 服务器 Qwen-VL 对接与双模式部署指南
+## 6. 本机 Qwen3-VL-8B-Instruct 对接
 
-### 6.1 GPU 服务器端 Qwen-VL 启动核查清单（关键坑位！）
+启动命令与显存约束见第 0 节。本节是接入多图选优时要对齐的参数。vLLM 只绑 `127.0.0.1:8000`，不要对公网开 `--host 0.0.0.0`，除非另外做了鉴权。
 
-即使服务器上已运行 OpenAI 兼容服务，接入多图拼图选优前请务必核对以下 4 项配置：
+### 6.1 启动后必查的 4 项
 
-1. **多图数量上限（最高频坑位）**：
-   - `candidate8` / `candidate2` 处理 32 条候选 = 1 张参考图 + 6 张 2×3 拼图 = **7 张图**；`candidate3` / `m_c` 最多需 **8 张图**；
-   - vLLM 默认可能限制单条 prompt 最多 1 张图，启动命令必须显式放开：
-     ```bash
-     # vLLM >= 0.7 推荐写法（JSON 格式）
-     vllm serve Qwen/Qwen2.5-VL-7B-Instruct \
-       --host 0.0.0.0 --port 8000 \
-       --max-model-len 32768 \
-       --limit-mm-per-prompt '{"image": 12}'
-     ```
-     > 旧版 vLLM 使用 `--limit-mm-per-prompt image=12`。SGLang / Ollama 请确认等价多图配置。
-2. **上下文长度与视觉 Token 预算估算**：
-   - Qwen2.5-VL / Qwen3-VL 按 `28×28` 像素切 patch 计算视觉 Token，不同单元格尺寸的典型开销参考如下：
+1. **多图数量上限**：
+   - `s_c` / `candidate8` / `candidate2` 在 32 条候选时 = 1 张参考图 + 6 张 2×3 拼图 = **7 张图**；`candidate3` / `m_c` 最多 **8 张图**。
+   - `solve()` 默认上限是 256 条。先前客厅实验是 16–32 条，落在单轮 36 条以内；更复杂的笔触仍可能超过 `VLM_MAX_IMAGES_PER_REQUEST`，保留截断 / 锦标赛。
+   - 第 0 节的启动命令已经带 `--limit-mm-per-prompt '{"image": 12}'`。漏掉这个参数时，vLLM 常把单条 prompt 限制成 1 张图。
+2. **视觉 Token 按 32×32 估算**（本检查点 `patch_size=16`、`merge_size=2`，token 数 ≈ 像素 / 1024，再对齐到 32 的倍数）：
 
-   | 拼图单格尺寸 (`W×H`) | 2×3 整页像素 | 单页约占视觉 Token | 32 候选 (1参考+6拼图) 估算总输入 Token | 推荐服务端 `--max-model-len` |
+   | 拼图单格 (`W×H`) | 2×3 整页像素 | 单页视觉 Token（量级） | 32 候选（1 参考 + 6 拼图）量级 | 服务端 `--max-model-len` |
    |---|---|---|---|---|
-   | `720 × 480`（高精度） | `2208 × 996` | ~2,800 | ~19,500 + 文本 ≈ **21k** | `>= 32768` |
-   | `640 × 426`（**推荐默认**） | `1968 × 888` | ~2,230 | ~15,500 + 文本 ≈ **17k** | `>= 24576` / `32768` |
-   | `512 × 342`（低显存省流） | `1584 × 720` | ~1,450 | ~10,500 + 文本 ≈ **12k** | `>= 16384` |
+   | `640 × 426`（**默认**） | `1968 × 888` | ~1,700 | ~12k–15k（含参考图与文本） | **24576**（本机默认） |
+   | `512 × 342`（24576 起不来时） | `1584 × 720` | ~1,100 | ~9k–12k | **16384** |
+   | `720 × 480` | `2208 × 996` | ~2,100 | ~16k–19k | 单张 4090 上不作为默认 |
 
-   - 若服务器显存紧张仅开了 `16384` 上下文，可将 `backend/.env` 中 `VLM_GRID_CELL_WIDTH=512`、`VLM_GRID_CELL_HEIGHT=342`、`VLM_REF_MAX_SIDE=960`。
-3. **Qwen3-VL 思考模式（Thinking）说明**：
-   - 若部署的是 Qwen3-VL Thinking / 混合推理模型，默认开启思考会使响应延迟增加 3~5 倍且产出 `<think>...</think>`；
-   - 可通过 `VLM_ENABLE_THINKING=false` 关闭思考（快速交互），或设为 `true` 并将 `VLM_MAX_TOKENS=4096`（深度推理），前端调试弹窗会完整展示剥离出的思考过程。
-4. **图像编码防发虚原则**：
-   - 保持默认 `VLM_IMAGE_FORMAT=png`；仅在带宽极受限时切换为 `jpeg`，且后端强制 `subsampling=0, quality=92`（4:4:4），严禁使用默认 4:2:0 压缩（会导致 6px 红线发灰发虚）。
+   上表是量级，实际以 vLLM 返回的 `prompt_tokens` 为准。参考图另计，并受 `VLM_REF_MAX_SIDE` 限制。
+3. **思考模式**：本权重是 Instruct，默认不传 `enable_thinking`。调试弹窗仍展示 `thinking` 字段，本模型上预期为 `null`。
+4. **图像编码**：保持 `VLM_IMAGE_FORMAT=png`。改 jpeg 时强制 `subsampling=0, quality=92`（4:4:4），避免 6px 红线色度发虚。本机回环传输 PNG，没有带宽理由改 jpeg。
 
-### 6.2 双模式部署方案（环境变量一键切换）
+### 6.2 本机日常开发（默认）
 
-在 `backend/` 新增 `.env.example`（不提交含真实密钥的 `.env`）。
+`backend/.env`（并提交不含密钥的 `.env.example`）：
 
-#### 模式 A：混合部署（本机前端 5174 + 本机后端 8001 → 远端 GPU Qwen-VL）
-适合日常开发与本机流畅 3D 交互：
-1. 若 GPU 服务器仅内网可达，先建立 SSH 端口转发：
-   ```bash
-   ssh -N -L 8000:127.0.0.1:8000 <user>@<gpu-server-ip>
-   ```
-2. 配置 `backend/.env`：
-   ```ini
-   VLM_BASE_URL=http://127.0.0.1:8000/v1   # 或直连 http://<gpu-server-ip>:8000/v1
-   VLM_API_KEY=EMPTY
-   VLM_MODEL=                              # 留空自动发现，或填确切模型名
-   VLM_ENABLE_THINKING=auto
-   CONTEXTSTROKE_SERVE_FRONTEND=0
-   ```
-3. 启动本地后端与前端（命令与原 README 一致）：
-   ```bash
-   # 终端 1：后端
-   cd backend && ./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
-   # 终端 2：前端
-   cd frontend && npm run dev
-   ```
+```ini
+VLM_BASE_URL=http://127.0.0.1:8000/v1
+VLM_API_KEY=EMPTY
+VLM_MODEL=
+VLM_ENABLE_THINKING=false
+VLM_TEMPERATURE=0.1
+VLM_MAX_TOKENS=1536
+CONTEXTSTROKE_SERVE_FRONTEND=0
+```
 
-#### 模式 B：全量部署在 GPU 服务器（前端 + 后端 + Qwen-VL 同机）
-适合零本机环境、团队共享或远程演示，提供**单端口零 Nginx 方案**（推荐）：
-1. 在 GPU 服务器构建前端静态包：
-   ```bash
-   cd frontend && npm ci && npm run build
-   ```
-2. 配置 `backend/.env`：
-   ```ini
-   VLM_BASE_URL=http://127.0.0.1:8000/v1
-   VLM_API_KEY=EMPTY
-   VLM_MODEL=
-   CONTEXTSTROKE_SERVE_FRONTEND=1
-   CONTEXTSTROKE_CORS_ORIGINS=http://127.0.0.1:8001,http://localhost:8001
-   ```
-3. 启动 FastAPI 监听服务器地址（托管 `frontend/dist` + `/api/*`）：
-   ```bash
-   cd backend && ./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 0.0.0.0 --port 8001
-   ```
-4. 本机浏览器直接打开 `http://<gpu-server-ip>:8001/`，或通过单条 SSH 隧道 `ssh -N -L 8001:127.0.0.1:8001 <user>@<gpu-server-ip>` 访问 `http://127.0.0.1:8001/`。
+三个进程：
+
+```bash
+# 终端 1：vLLM，命令见第 0 节，确认 GET /v1/models 返回 Qwen3-VL-8B-Instruct
+# 终端 2：后端
+cd backend && ./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
+# 终端 3：前端
+cd frontend && npm run dev
+```
+
+浏览器打开 `http://127.0.0.1:5174/`。
+
+### 6.3 远程演示（可选，单端口）
+
+需要给另一台电脑看时再构建静态包，并让 FastAPI 托管 `frontend/dist`：
+
+```ini
+CONTEXTSTROKE_SERVE_FRONTEND=1
+CONTEXTSTROKE_CORS_ORIGINS=http://127.0.0.1:8001,http://localhost:8001
+```
+
+```bash
+cd frontend && npm ci && npm run build
+cd backend && ./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
+```
+
+对方用 `ssh -N -L 8001:127.0.0.1:8001 <user>@<this-server>` 打开 `http://127.0.0.1:8001/`。vLLM 继续只听本机 8000，由 ContextStroke 后端转发，不单独暴露。
 
 > **FastAPI 静态托管实现要点**（`server/api.py`）：
 > 当 `CONTEXTSTROKE_SERVE_FRONTEND=1` 且 `frontend/dist/index.html` 存在时，在**所有 `/api/*` 路由注册之后**挂载 `/assets` 静态目录并添加 SPA catch-all 路由返回 `index.html`（确保不拦截 `/api/*` 404）。
@@ -611,7 +629,10 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 
 ## 7. 给执行 Agent 的分阶段实施路线图
 
-> **执行顺序要求**：严格按 Phase 1 → Phase 2 → Phase 3 → Phase 4 推进；每个 Phase 结束时必须跑通对应自动化测试后再进入下一 Phase。
+> **执行顺序要求**：严格按 Phase 0 → Phase 1 → Phase 2 → Phase 3 → Phase 4 推进。Phase 0 只拉起 vLLM。每个后续 Phase 结束时必须跑通对应自动化测试后再进入下一 Phase。
+
+### Phase 0：拉起本机 vLLM
+按第 0 节安装支持 `Qwen3VLForConditionalGeneration` 的 vLLM，用给定命令启动，`GET /v1/models` 与一次带 1 张小图的 `/v1/chat/completions` 都返回 200 后再进 Phase 1。这一步不改 ContextStroke 代码。
 
 ### Phase 1：后端 VLM 核心引擎（纯 Python，不触碰 HTTP 层）
 1. 创建 `backend/contextstroke/vlm/config.py` 与 `types.py`：
@@ -622,14 +643,14 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
    - 实现 `render_reference_stroke`、`render_candidate_occlusion`、`build_contact_sheets`（支持 `png` 与 `4:4:4 jpeg`）；
    - 实现场景无关的 `compute_candidate_occlusion_summary`（1px 加密采样、中英双语序列文本）。
 3. 创建 `backend/contextstroke/vlm/prompts.py`：
-   - 实现 `candidate8`、`candidate2`、`candidate3`、`s_c`、`m_c`、`m_b`、`s_b` 共 7 套策略的中英双语 Prompt 构建器；
+   - 一期先实现中文 `s_c` 与 `candidate8`（Prompt 原文从既有实验脚本拷贝，仓库内没有 `prompt_candidate/` 时向用户要原文，禁止凭规划书编造守则正文）。`candidate2`、`candidate3`、`m_c`、`m_b`、`s_b` 与英文模板留注册表空位，有原文再补；
    - 实现 `intent_free` / `intent_guided` 动态注入；
    - `candidate8` 的「仅遮挡三元组」直接复用 `graph/export.py` 的 `export_relation_triplets` 过滤 `occluded or coplanar_overlap` 条目（英文模式下将谓词映射为英文 `occludes in front` / `coplanar overlap`）；
    - `candidate3` 的场景叠图直接复用 `graph/export.py` 的 `render_graph_overlay_png`。
 4. 创建 `backend/contextstroke/vlm/parser.py`：
    - 实现 `<think>` / `reasoning_content` 提取、多策略 JSON 抽取、编号归一化（`#1`..`#N`）、合法性校验与 `option → track_id` 反映射。
 5. 创建 `backend/contextstroke/vlm/client.py`、`debug_store.py`、`service.py`：
-   - 实现 `httpx.AsyncClient` OpenAI 兼容调用（含自动模型发现、`json_object` 自动回退、`enable_thinking` 透传与回退、多图/上下文错误中文诊断、指数退避重试）；
+   - 实现 `httpx.AsyncClient` OpenAI 兼容调用（含自动模型发现、`json_object` 自动回退、默认不传 `enable_thinking`、多图/上下文错误中文诊断、指数退避重试）；
    - 实现有界 LRU 内存调试图存储；
    - 实现 `select_best_candidate` 编排（含 `N=0/1` 短路、超限截断/锦标赛、`dual_perm` 并发换序一致校验、`asyncio.to_thread` 卸载 CPU 渲染）。
 6. **Phase 1 验收**：编写 `backend/tests/test_vlm_core.py`，跑通 `pytest -q`。
@@ -655,7 +676,7 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 
 ### Phase 4：文档同步与端到端联调验收
 1. 同步更新仓库根目录 [AGENTS.md](../AGENTS.md)（补充 `vlm/` 目录说明、VLM API、环境变量与前端交互备忘）与 [README.md](../README.md)（补充 Qwen-VL 配置与双模式启动章节）。
-2. 在真实 GPU 服务器 Qwen-VL 环境下执行第 8 节端到端冒烟清单。
+2. 在本机已启动的 vLLM（第 0 节）上执行第 8 节端到端冒烟清单。
 
 ---
 
@@ -665,19 +686,19 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 
 | 测试文件 | 覆盖要点 |
 |---|---|
-| `backend/tests/test_vlm_core.py` | 1. 渲染器在 `blocks` 场景上正确产出 `orig`/`mask` 参考图、候选遮挡图与 2×3 拼图尺寸及非空像素；<br>2. `compute_candidate_occlusion_summary` 正确识别前后顺序与打断次数（场景无关，不依赖 `living_room`）；<br>3. 全部 7 种策略（中/英文 × `intent_free`/`intent_guided`）成功组装且无未替换占位符；<br>4. `parser.py` 覆盖标准 JSON、Markdown fenced JSON、`<think>...</think>` 前缀、尾随逗号、`"3"`/`"方案3"` 编号归一、越界编号剔除、完全非法输出降级为 `parse_error`；<br>5. `option_to_track_id` 双向映射及 `dual_perm` 一致/分歧融合逻辑；<br>6. `debug_store.py` LRU 淘汰策略生效。 |
+| `backend/tests/test_vlm_core.py` | 1. 渲染器在 `blocks` 场景上正确产出 `orig`/`mask` 参考图、候选遮挡图与 2×3 拼图尺寸及非空像素；<br>2. `compute_candidate_occlusion_summary` 正确识别前后顺序与打断次数（场景无关，不依赖 `living_room`）；<br>3. 已落地的策略（至少中文 `s_c`、`candidate8` × `intent_free`/`intent_guided`）成功组装且无未替换占位符；<br>4. `parser.py` 覆盖标准 JSON、Markdown fenced JSON、`<think>...</think>` 前缀、尾随逗号、`"3"`/`"方案3"` 编号归一、越界编号剔除、完全非法输出降级为 `parse_error`；<br>5. `option_to_track_id` 双向映射及 `dual_perm` 一致/分歧融合逻辑；<br>6. `debug_store.py` LRU 淘汰策略生效。 |
 | `backend/tests/test_vlm_api.py` | 1. `GET /api/vlm/status` 在上游可达与不可达两种状态下均快速返回 `200` 且绝不泄露 `VLM_API_KEY`；<br>2. `POST /api/vlm/select` 在 `blocks` 场景走完整求解 → 渲染 → Mock Qwen-VL → 反映射，并返回可访问的 `GET /api/vlm/runs/{run_id}/images/0`；<br>3. 上游返回多图超限 400 / 超时 / 503 时映射为可读中文错误；<br>4. `N=0`（全 off 笔触）与 `N=1` 正确短路；<br>5. `VLM_ALLOW_CLIENT_BASE_URL=0` 时拒绝前端传入任意 `base_url`。 |
 | `frontend` 检查 | `npm run type-check` 与 `npm run build` 均退出码 `0`。 |
 
 ### 8.2 真实 Qwen-VL 服务联调验收清单（手工/浏览器冒烟）
-1. **混合部署验证**：配置 `VLM_BASE_URL` 指向服务器 Qwen-VL，启动 `8001` 与 `5174`，顶栏显示绿点及真实模型名；点击状态按钮 →「测试连接」成功返回延迟与模型列表。
+1. **本机三进程验证**：vLLM 在 `127.0.0.1:8000`，后端 `8001`，前端 `5174`。顶栏显示绿点与 `Qwen3-VL-8B-Instruct`；「测试连接」返回延迟与模型列表。
 2. **无意图选优验证**：在 `living_room` 画一条缠绕吊灯线或穿过沙发/茶几的笔触：
    - 松笔后 < 300ms 立即展示全部几何候选；
-   - 点击「Qwen-VL 选优」（策略 `candidate8`），数秒后返回 Top-1/Top-3、推断意图与推荐理由，3D 视口自动切换至首选候选，列表高亮对应徽章。
-3. **有意图选优验证**：输入意图（如「丝巾从棕色茶几后方绕过」）并切换 `s_c` / `candidate8`，验证返回结果准确反映该意图。
+   - 点击「Qwen-VL 选优」（无意图用 `candidate8`），返回 Top-1/Top-3、推断意图与推荐理由，3D 视口切换至首选候选，列表高亮对应徽章。记下 `usage.prompt_tokens`，对照第 6.1 节的量级。
+3. **有意图选优验证**：输入意图（如「丝巾从棕色茶几后方绕过」）使用 `s_c`，再切一次 `candidate8` 做对照。本机 8B 的结果单独记录。
 4. **调试面板验证**：点击「查看调试详情」，能清晰放大查看发给 Qwen-VL 的参考图与 2×3 拼图、核对 `#k ↔ 候选ID` 映射、查看完整 Prompt、Thinking（如有）与原始 JSON。
 5. **竞态与取消验证**：点击选优后立刻点击「取消」或画新笔触，旧请求中止且不会覆盖新笔触的选中状态。
-6. **全量服务器单端口验证**：`npm run build` 后设置 `CONTEXTSTROKE_SERVE_FRONTEND=1` 启动 `8001`，直接通过 `http://<host>:8001/` 完成上述完整流程。
+6. **单端口演示（可选）**：`npm run build` 后设置 `CONTEXTSTROKE_SERVE_FRONTEND=1`，后端仍听 `127.0.0.1:8001`，本机打开 `http://127.0.0.1:8001/` 走通上述流程。远程访问走 SSH 隧道，不把 vLLM 的 8000 暴露到公网。
 
 ---
 
@@ -685,8 +706,8 @@ Qwen-VL 在实际部署中常见输出变体：前后带 `<think>...</think>`、
 
 | 风险 | 影响 | 缓解设计 |
 |---|---|---|
-| 7B/小尺寸 Qwen-VL 在纯视觉拼图下辨识细线遮挡能力弱于闭源超大模型 | `candidate2/3/8` Top-1 准确率可能下降 | 规划中内置 **`s_c`（拼图 + 精确遮挡序列文字）** 与 **`m_c`（纯色 Mask + 遮挡文字）** 策略，且支持在前端一键切换并结合 `dual_perm` 降低位置偏差 |
-| 候选数多时拼图张数超 vLLM `--limit-mm-per-prompt` 或上下文超 `max_model_len` | 上游返回 400 失败 | 动态依据 `VLM_MAX_IMAGES_PER_REQUEST` 自动触发两轮锦标赛或截断；默认单格 `640×426` 控 Token；报错时返回精确修复参数提示 |
-| Qwen3-VL 默认思考输出过长导致超时或 JSON 被截断 | 响应慢或解析失败 | 提供 `VLM_ENABLE_THINKING` 开关（建议交互场景设为 `false`）、`parser.py` 原生兼容 `<think>` + `reasoning_content`、超时默认 `120s` 且 Vite 代理放开至 `180s` |
+| 本机是 8B Instruct，历史高分来自 Gemini 网页 | 纯视觉策略在这张卡上的 Top-1 可能明显低于文档里的旧数字 | 有意图默认 `s_c`（精确遮挡文字），无意图用 `candidate8` 对照。前端可切换。`dual_perm` 默认关，打开时期望延迟约等于两次推理 |
+| 单张 4090 装 17GB 权重后上下文余量有限；漏配 `--limit-mm-per-prompt` | 服务起不来，或上游 400（多图 / 上下文超长） | 默认 `--max-model-len 24576`、图片上限 12、单格 `640×426`。起不来就降到 16384 并缩小拼图。报错返回中文修复提示 |
+| 以后若换成 Qwen3-VL-Thinking，思考文本会占满 `max_tokens` | 响应变慢或 JSON 被截断 | 当前检查点不传 `enable_thinking`。解析器仍兼容 `<think>` 与 `reasoning_content`。Vite 代理超时 180s |
 | CPU 密集型 Pillow 渲染阻塞异步服务 | 并发请求或其他接口卡顿 | 图层画布 LRU 缓存 + `asyncio.to_thread` 卸载渲染与求解 |
 | 客户端传入 `base_url` 引发 SSRF 风险 | 内网探测安全隐患 | 默认 `VLM_ALLOW_CLIENT_BASE_URL=0` 仅允许修改模型名/采样参数，禁止覆盖服务端 `VLM_BASE_URL` |

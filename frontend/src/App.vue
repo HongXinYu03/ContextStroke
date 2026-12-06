@@ -9,9 +9,11 @@ import {
   fetchScene,
   fetchSceneGraph,
   fetchScenes,
+  fetchVlmStatus,
   importScene,
   mergeLayers,
   renameScene,
+  selectCandidateWithVlm,
   solveStroke,
   syncSceneDepths,
   updateLayer,
@@ -19,6 +21,7 @@ import {
 } from './api'
 import { loadBandColors, saveBandColors, type BandColorMap } from './bands'
 import CandidatePanel from './components/CandidatePanel.vue'
+import VlmDebugModal from './components/VlmDebugModal.vue'
 import GraphPanel from './components/GraphPanel.vue'
 import LayerPanel from './components/LayerPanel.vue'
 import SceneGraphCanvas from './components/SceneGraphCanvas.vue'
@@ -41,8 +44,11 @@ import type {
   SceneSummary,
   SolveResult,
   ViewMode,
+  VlmSelectResult,
+  VlmStatus,
   WorkspaceView,
 } from './types'
+import { loadVlmSettings } from './vlmSettings'
 
 const scenes = ref<SceneSummary[]>([])
 const scene = ref<SceneDetail | null>(null)
@@ -82,6 +88,19 @@ const renameInputRef = ref<HTMLInputElement | null>(null)
 const renameError = ref('')
 const deleteDialogOpen = ref(false)
 const deleteError = ref('')
+const vlmStatus = ref<VlmStatus | null>(null)
+const vlmRunning = ref(false)
+const vlmElapsed = ref('0.0s')
+const vlmError = ref('')
+const vlmResult = ref<VlmSelectResult | null>(null)
+const vlmDebugOpen = ref(false)
+const vlmDebugTab = ref<'images' | 'prompt' | 'raw'>('prompt')
+const userPickedDuringVlm = ref(false)
+const vlmDot = computed(() => {
+  if (vlmRunning.value) return 'busy'
+  if (vlmStatus.value?.reachable) return 'ok'
+  return 'down'
+})
 
 function setBandColor(label: string, hex: string) {
   bandColors.value = { ...bandColors.value, [label]: hex.toLowerCase() }
@@ -89,6 +108,8 @@ function setBandColor(label: string, hex: string) {
 }
 
 let token = 0
+let vlmToken = 0
+let vlmAbort: AbortController | null = null
 let graphToken = 0
 let graphTimer: ReturnType<typeof setTimeout> | null = null
 let transformTimer: ReturnType<typeof setTimeout> | null = null
@@ -296,6 +317,7 @@ async function solveCurrent(preferred?: PreferredCandidate): Promise<boolean> {
 
 async function loadScene(id: string) {
   clearPendingTimers()
+  cancelVlm()
   token += 1
   graphToken += 1
   loading.value = true
@@ -457,6 +479,7 @@ function applyLocalTransform(payload: { id: string; x: number; y: number; scale:
 async function persistTransform(payload: { id: string; x: number; y: number; scale: number }) {
   const current = scene.value
   if (!current) return
+  cancelVlm()
   const currentToken = ++transformToken
   try {
     const next = await updateLayer(current.id, payload.id, {
@@ -486,6 +509,7 @@ function onTransform(payload: { id: string; x: number; y: number; scale: number 
 async function onBackground(id: string) {
   const current = scene.value
   if (!current || layerBusy.value) return
+  cancelVlm()
   layerBusy.value = true
   error.value = ''
   try {
@@ -612,12 +636,118 @@ async function onMergeLayers(ids: string[]) {
   }
 }
 
+function cancelVlm(clearResult = true) {
+  vlmToken += 1
+  vlmAbort?.abort()
+  vlmAbort = null
+  vlmRunning.value = false
+  if (clearResult) {
+    vlmResult.value = null
+    vlmError.value = ''
+    vlmDebugOpen.value = false
+  }
+}
+
+function trackBySignature(signature: string | null) {
+  if (!signature) return null
+  return result.value?.tracks.find((track) => trackSignature(track.segments) === signature) ?? null
+}
+
+async function runVlm() {
+  const currentScene = scene.value
+  if (!currentScene || stroke.value.length < 2 || !(result.value?.tracks.length)) return
+  const current = ++vlmToken
+  vlmAbort?.abort()
+  const controller = new AbortController()
+  vlmAbort = controller
+  vlmRunning.value = true
+  vlmError.value = ''
+  userPickedDuringVlm.value = false
+  const started = performance.now()
+  vlmElapsed.value = '0.0s'
+  const timer = setInterval(() => {
+    vlmElapsed.value = `${((performance.now() - started) / 1000).toFixed(1)}s`
+  }, 200)
+  const settings = loadVlmSettings()
+  try {
+    const payload = await selectCandidateWithVlm(
+      {
+        scene: currentScene.id,
+        depths: currentDepths(),
+        stroke: stroke.value,
+        user_intent: settings.user_intent,
+        stroke_order: settings.stroke_order,
+        occlusion_text: settings.occlusion_text,
+        scene_triplets: settings.scene_triplets,
+        triplet_depth: settings.triplet_depth,
+        scene_scope: settings.scene_scope,
+        scene_overlay: settings.scene_overlay,
+        solid_mask: settings.solid_mask,
+        intent_rules: settings.intent_rules,
+        prompt_override: settings.promptDraft.trim(),
+        seed: settings.promptDraft.trim() ? settings.promptSeed : null,
+      },
+      controller.signal,
+    )
+    if (current !== vlmToken) return
+    vlmResult.value = payload
+    if (!userPickedDuringVlm.value) {
+      const match = trackBySignature(payload.best_signature)
+      if (match) selectedTrackId.value = match.id
+    }
+  } catch (reason) {
+    if (current !== vlmToken) return
+    if (reason instanceof DOMException && reason.name === 'AbortError') return
+    vlmError.value = reason instanceof Error ? reason.message : '选优失败'
+  } finally {
+    clearInterval(timer)
+    if (current === vlmToken) vlmRunning.value = false
+  }
+}
+
+function onSelectTrack(id: string) {
+  if (vlmRunning.value) userPickedDuringVlm.value = true
+  selectedTrackId.value = id
+}
+
+function openVlmDebug(tab: 'images' | 'prompt' | 'raw') {
+  vlmDebugTab.value = tab
+  vlmDebugOpen.value = true
+}
+
+function applyVlmBest() {
+  const match = trackBySignature(vlmResult.value?.best_signature ?? null)
+  if (match) selectedTrackId.value = match.id
+}
+
+async function refreshVlmStatus() {
+  try {
+    vlmStatus.value = await fetchVlmStatus()
+  } catch (reason) {
+    vlmStatus.value = {
+      configured: false,
+      reachable: false,
+      error: reason instanceof Error ? reason.message : '状态获取失败',
+      base_url: '',
+      model: '',
+      available_models: [],
+      conditions: [],
+      presets: [],
+    }
+  }
+}
+
 function onStroke(points: number[][]) {
+  cancelVlm()
   strokeNotice.value = ''
   stroke.value = points
   result.value = null
   selectedTrackId.value = null
-  void solveCurrent()
+  const mark = token
+  void solveCurrent().then((ok) => {
+    if (!ok || token !== mark + 1) return
+    if (loadVlmSettings().autoRun && stroke.value.length >= 2) void runVlm()
+  })
 }
 
 function onExportCandidate() {
@@ -638,6 +768,7 @@ function onExportCandidate() {
 async function onImportCandidate(file: File) {
   const currentScene = scene.value
   if (!currentScene || solving.value) return
+  cancelVlm()
   error.value = ''
   strokeNotice.value = ''
   try {
@@ -667,6 +798,7 @@ async function onImportCandidate(file: File) {
 }
 
 function clearStroke() {
+  cancelVlm()
   token += 1
   stroke.value = []
   result.value = null
@@ -687,6 +819,7 @@ onMounted(async () => {
       return
     }
     await loadScene(first.id)
+    void refreshVlmStatus()
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '场景加载失败'
     loading.value = false
@@ -695,6 +828,7 @@ onMounted(async () => {
 
 watch(depthSignature, (value, previous) => {
   if (previous === undefined || value === previous) return
+  cancelVlm()
   if (stroke.value.length >= 2) void solveCurrent()
   scheduleGraphRefresh()
 })
@@ -704,6 +838,10 @@ watch(depthSignature, (value, previous) => {
   <div class="app">
     <header class="topbar">
       <div class="brand">ContextStroke</div>
+      <button type="button" class="vlm-pill" :class="vlmDot" :title="vlmStatus?.error || vlmStatus?.base_url || ''" @click="refreshVlmStatus">
+        <i />
+        {{ vlmRunning ? '选优中' : vlmStatus?.model || 'Qwen-VL' }}
+      </button>
       <div class="modes" role="group" aria-label="视图模式">
         <button type="button" :class="{ active: mode === 'draw' }" :aria-pressed="mode === 'draw'" @click="mode = 'draw'">
           绘制
@@ -790,53 +928,45 @@ watch(depthSignature, (value, previous) => {
             <option v-for="item in scenes" :key="item.id" :value="item.id">{{ item.name }}</option>
           </select>
         </label>
-        <button
-          type="button"
-          :disabled="!scene || layerBusy || loading"
-          title="重命名当前场景（同步修改后端文件夹名称）"
-          @click="openRenameDialog"
-        >
-          重命名
-        </button>
-        <button
-          type="button"
-          class="danger-btn"
-          :disabled="!scene || layerBusy || loading"
-          title="删除当前场景及后端文件夹"
-          @click="openDeleteDialog"
-        >
-          删除
-        </button>
-        <button type="button" :disabled="!scene || layerBusy" @click="onExportScene">导出场景</button>
-        <button
-          type="button"
-          class="order-toggle"
-          :class="{ active: orderPreview }"
-          :aria-pressed="orderPreview"
-          :disabled="!selectedTrack"
-          title="用蓝到红渐变显示当前深度候选，并保留笔触与主体的前后关系。绘制过程中仍是白线。"
-          @click="orderPreview = !orderPreview"
-        >
-          笔触顺序预览
-        </button>
-        <button
-          type="button"
-          :disabled="!canExportStrokeOrder"
-          title="导出当前深度候选的笔触顺序渐变，保留与主体的前后遮挡"
-          @click="onExportStrokeOrder"
-        >
-          导出笔触顺序
-        </button>
         <div class="png-export">
-          <button
-            type="button"
-            :disabled="!canExportPng"
-            title="导出正视角 PNG（可选带笔触或纯场景）"
-            @click="pngMenuOpen = !pngMenuOpen"
-          >
-            导出 PNG
+          <button type="button" :disabled="!scene || loading" title="重命名、删除、导出和笔触顺序" @click="pngMenuOpen = !pngMenuOpen">
+            场景
           </button>
           <div v-if="pngMenuOpen" class="png-menu" role="menu">
+            <button type="button" role="menuitem" :disabled="!scene || layerBusy || loading" @click="pngMenuOpen = false; openRenameDialog()">
+              重命名
+            </button>
+            <button type="button" role="menuitem" class="danger-btn" :disabled="!scene || layerBusy || loading" @click="pngMenuOpen = false; openDeleteDialog()">
+              删除
+            </button>
+            <button type="button" role="menuitem" :disabled="!scene || layerBusy" @click="pngMenuOpen = false; onExportScene()">
+              导出场景
+            </button>
+            <button type="button" role="menuitem" :disabled="layerBusy" @click="pngMenuOpen = false; importInput?.click()">
+              导入场景
+            </button>
+            <div class="png-menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              class="order-toggle"
+              :class="{ active: orderPreview }"
+              :disabled="!selectedTrack"
+              title="用蓝到红渐变显示当前深度候选，并保留笔触与主体的前后关系。绘制过程中仍是白线。"
+              @click="orderPreview = !orderPreview; pngMenuOpen = false"
+            >
+              {{ orderPreview ? '关闭笔触顺序预览' : '笔触顺序预览' }}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              :disabled="!canExportStrokeOrder"
+              title="导出当前深度候选的笔触顺序渐变，保留与主体的前后遮挡"
+              @click="onExportStrokeOrder"
+            >
+              导出笔触顺序
+            </button>
+            <div class="png-menu-sep" />
             <div class="png-menu-title">原图导出</div>
             <button
               type="button"
@@ -913,7 +1043,6 @@ watch(depthSignature, (value, previous) => {
             </button>
           </div>
         </div>
-        <button type="button" :disabled="layerBusy" @click="importInput?.click()">导入场景</button>
         <input
           ref="importInput"
           class="file"
@@ -1015,8 +1144,19 @@ watch(depthSignature, (value, previous) => {
           :has-stroke="stroke.length >= 2"
           :can-export-candidate="canExportCandidate"
           :band-colors="bandColors"
-          @select="selectedTrackId = $event"
+          :vlm-running="vlmRunning"
+          :vlm-elapsed="vlmElapsed"
+          :vlm-error="vlmError"
+          :vlm-result="vlmResult"
+          :scene-id="scene?.id ?? null"
+          :depths="currentDepths()"
+          :stroke="stroke"
+          @select="onSelectTrack"
           @clear="clearStroke"
+          @vlm-run="runVlm"
+          @vlm-cancel="cancelVlm(false)"
+          @vlm-apply="applyVlmBest"
+          @vlm-debug="openVlmDebug"
           @export-candidate="onExportCandidate"
           @import-candidate="onImportCandidate"
           @set-band-color="setBandColor"
@@ -1037,6 +1177,16 @@ watch(depthSignature, (value, previous) => {
         />
       </div>
     </main>
+
+    <VlmDebugModal
+      v-if="vlmDebugOpen"
+      :result="vlmResult"
+      :initial-tab="vlmDebugTab"
+      :scene-id="scene?.id ?? null"
+      :depths="currentDepths()"
+      :stroke="stroke"
+      @close="vlmDebugOpen = false"
+    />
 
     <div v-if="renameDialogOpen" class="modal-backdrop" @click.self="closeRenameDialog">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rename-scene-title">
@@ -1116,6 +1266,34 @@ watch(depthSignature, (value, previous) => {
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
+.vlm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #3d3d3d;
+  border-radius: 999px;
+  background: #2a2a2a;
+  color: #d5d5d5;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.vlm-pill i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #777;
+}
+.vlm-pill.ok i {
+  background: #3dd68c;
+}
+.vlm-pill.busy i {
+  background: #f0a202;
+}
+.vlm-pill.down i {
+  background: #ff6b6b;
+}
 .modes {
   display: flex;
   padding: 2px;
@@ -1176,7 +1354,7 @@ watch(depthSignature, (value, previous) => {
   z-index: 20;
   display: flex;
   flex-direction: column;
-  min-width: 148px;
+  min-width: 196px;
   padding: 4px;
   border: 1px solid #3d3d3d;
   border-radius: 6px;

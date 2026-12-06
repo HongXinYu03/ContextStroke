@@ -11,6 +11,9 @@ import type {
   StrokePoint,
   Track,
   UnmatchedAnnotation,
+  VlmFlags,
+  VlmSelectResult,
+  VlmStatus,
 } from './types'
 
 type RawLayer = {
@@ -147,7 +150,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(path, init)
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new Error('无法连接后端，请确认 8001 端口已启动。')
   }
   if (!response.ok) throw new Error(await readError(response))
@@ -373,6 +377,38 @@ export async function importScene(file: File, name?: string): Promise<SceneDetai
   body.append('file', file)
   if (name) body.append('name', name)
   return mapScene(await request<RawScene>('/api/scenes/import', { method: 'POST', body }))
+}
+
+export async function fetchVlmStatus(): Promise<VlmStatus> {
+  return request<VlmStatus>('/api/vlm/status')
+}
+
+export async function previewVlmPrompt(
+  body: { scene: string; depths: Record<string, number>; stroke: number[][] } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptSeed'>,
+): Promise<{ prompt: string; seed: number | null; message: string }> {
+  return request('/api/vlm/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export async function selectCandidateWithVlm(
+  body: {
+    scene: string
+    depths: Record<string, number>
+    stroke: number[][]
+    seed?: number | null
+    prompt_override?: string
+  } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptSeed'>,
+  signal?: AbortSignal,
+): Promise<VlmSelectResult> {
+  return request<VlmSelectResult>('/api/vlm/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
 }
 
 export async function solveStroke(body: {

@@ -190,18 +190,9 @@ const filteredEdges = computed<EdgeRow[]>(() => {
       <!-- Overview -->
       <div class="overview">
         <div class="stats">
-          <div class="stat">
-            <span class="stat-val">{{ graph.nodes.length }}</span>
-            <span class="stat-label">实例</span>
-          </div>
-          <div class="stat">
-            <span class="stat-val">{{ graph.edges.length }}</span>
-            <span class="stat-label">边</span>
-          </div>
-          <div class="stat">
-            <span class="stat-val occ">{{ occludedCount }}</span>
-            <span class="stat-label">遮挡</span>
-          </div>
+          <span><strong>{{ graph.nodes.length }}</strong> 实例</span>
+          <span><strong>{{ graph.edges.length }}</strong> 边</span>
+          <span class="occ"><strong>{{ occludedCount }}</strong> 遮挡</span>
         </div>
         <div class="mpp-row">
           <label class="mpp-label">
@@ -247,6 +238,7 @@ const filteredEdges = computed<EdgeRow[]>(() => {
           :key="node.id"
           class="node-card"
           :class="{ active: node.id === activeNodeId, hovered: node.id === hoverNodeId }"
+          :title="node.id"
           @click="emit('select-node', node.id)"
           @pointerenter="emit('hover-node', node.id)"
           @pointerleave="emit('hover-node', null)"
@@ -257,8 +249,8 @@ const filteredEdges = computed<EdgeRow[]>(() => {
               :style="{ background: depthColorHex(node.depth, bounds.min, bounds.max) }"
             />
             <span class="depth-tag">D{{ node.depth }}</span>
-            <code class="node-id">{{ node.id }}</code>
-            <span class="coords">({{ node.center[0].toFixed(2) }}, {{ node.center[1].toFixed(2) }})</span>
+            <span class="node-title">{{ node.name }}</span>
+            <span class="coords">{{ node.center[0].toFixed(2) }}, {{ node.center[1].toFixed(2) }}</span>
           </div>
           <div class="node-fields" @click.stop>
             <input
@@ -344,67 +336,59 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: #1b1b1b;
+  background: #161616;
   color: #ececec;
   overflow: hidden;
 }
 .status {
   margin: 0;
-  padding: 12px 14px;
-  color: #bdbdbd;
+  padding: 16px;
+  color: #9a9a9a;
   font-size: 13px;
 }
 .status.error {
   color: #ff8d8d;
 }
 .overview {
-  padding: 10px 14px;
-  border-bottom: 1px solid #2a2a2a;
+  margin: 12px 12px 4px;
+  padding: 12px;
+  border: 1px solid #2e2e2e;
+  border-radius: 12px;
+  background: #1c1c1c;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
-.stat {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 5px 4px;
-  border-radius: 6px;
-  background: #242424;
-}
-.stat-val {
-  font-size: 15px;
-  font-weight: 650;
-  color: #ececec;
-}
-.stat-val.occ {
-  color: #ff6b6b;
-}
-.stat-label {
-  font-size: 11px;
+  gap: 14px;
   color: #9a9a9a;
+  font-size: 12px;
+}
+.stats strong {
+  color: #f2f2f2;
+  font-weight: 650;
+}
+.stats .occ strong {
+  color: #ff8d8d;
 }
 .mpp-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
 }
 .mpp-label {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
   font-size: 12px;
-  color: #bdbdbd;
+  color: #9a9a9a;
 }
 .source-tag {
-  padding: 1px 6px;
-  border-radius: 8px;
-  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
   background: #2a2a2a;
   color: #9a9a9a;
 }
@@ -423,10 +407,10 @@ const filteredEdges = computed<EdgeRow[]>(() => {
 .mpp-controls input {
   flex: 1;
   min-width: 0;
-  padding: 4px 8px;
+  padding: 6px 8px;
   border: 1px solid #3a3a3a;
-  border-radius: 4px;
-  background: #141414;
+  border-radius: 8px;
+  background: #101010;
   color: #ececec;
   font: inherit;
   font-size: 12px;
@@ -436,12 +420,12 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   border-color: #f0a202;
 }
 .unmatched-box {
-  padding: 6px 8px;
-  border-radius: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
   background: #2f2018;
   border: 1px solid #593a24;
   color: #f4a261;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
 }
 .unmatched-item {
@@ -452,21 +436,22 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 14px 6px;
+  gap: 8px;
+  padding: 14px 14px 8px;
 }
 .section-head h3 {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 650;
-  color: #cccccc;
+  color: #f0a202;
 }
 .edges-head {
-  border-top: 1px solid #2a2a2a;
+  margin-top: 4px;
 }
 .mini-btn {
-  padding: 2px 7px;
+  padding: 4px 8px;
   border: 1px solid #3d3d3d;
-  border-radius: 4px;
+  border-radius: 8px;
   background: #2a2a2a;
   color: #d5d5d5;
   font: inherit;
@@ -478,78 +463,80 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   color: #f0a202;
 }
 .nodes-list {
-  flex: 1 1 52%;
+  flex: 1 1 46%;
   min-height: 0;
   overflow: auto;
-  padding: 0 10px 8px;
+  padding: 0 12px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .node-card {
-  padding: 7px 8px;
-  border: 1px solid #2f2f2f;
-  border-radius: 6px;
-  background: #222222;
+  padding: 10px;
+  border: 1px solid #2e2e2e;
+  border-radius: 12px;
+  background: #1c1c1c;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .node-card:hover,
 .node-card.hovered {
-  border-color: #555;
+  border-color: #4a4a4a;
 }
 .node-card.active {
-  border-color: #ffd166;
-  background: #2b2618;
+  border-color: #f0a202;
+  background: #241f14;
 }
 .node-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
+  gap: 8px;
+  min-width: 0;
 }
 .depth-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 .depth-tag {
-  color: #ffd166;
-  font-weight: 600;
-}
-.node-id {
-  color: #9a9a9a;
+  color: #f0a202;
   font-size: 11px;
+  font-weight: 650;
+}
+.node-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
 }
 .coords {
   margin-left: auto;
-  color: #8c8c8c;
+  color: #8a8a8a;
   font-size: 11px;
   flex-shrink: 0;
 }
 .node-fields {
   display: grid;
-  grid-template-columns: 1fr 74px 74px;
-  gap: 5px;
+  grid-template-columns: 1fr 72px 72px;
+  gap: 6px;
 }
 .cat-input,
 .metric-field input {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 3px 6px;
-  border: 1px solid #383838;
-  border-radius: 4px;
-  background: #151515;
+  padding: 6px 8px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #101010;
   color: #ececec;
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .cat-input:focus,
 .metric-field input:focus {
@@ -575,8 +562,11 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #242424;
   font-size: 11px;
-  color: #bdbdbd;
+  color: #c8c8c8;
   cursor: pointer;
 }
 .check-pill input {
@@ -584,27 +574,27 @@ const filteredEdges = computed<EdgeRow[]>(() => {
   accent-color: #f0a202;
 }
 .edges-list {
-  flex: 1 1 48%;
+  flex: 1 1 54%;
   min-height: 0;
   overflow: auto;
-  padding: 0 10px 10px;
+  padding: 0 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
 }
 .empty-edges {
-  margin: 8px 4px;
-  color: #888;
+  margin: 4px 2px;
+  color: #8d8d8d;
   font-size: 12px;
 }
 .edge-row {
-  padding: 6px 8px;
-  border: 1px solid #2b2b2b;
-  border-radius: 5px;
-  background: #212121;
+  padding: 10px 12px;
+  border: 1px solid #2e2e2e;
+  border-radius: 12px;
+  background: #1c1c1c;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
 }
 .edge-row.hovered {
   border-color: #f0a202;
@@ -626,9 +616,9 @@ const filteredEdges = computed<EdgeRow[]>(() => {
 }
 .occ-pill {
   margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 8px;
-  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
 }
 .occ-pill.occludes {
   background: #3b1c1c;
