@@ -1,0 +1,64 @@
+{
+  "status": "ok",
+  "model": "Qwen3-VL-8B",
+  "intent_mode": "intent_free",
+  "best_option": "#1",
+  "best_track_id": "4",
+  "best_signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5",
+  "inferred_intent": "绘制一条从挂灯后方绕到前方的连续曲线，模拟真实悬挂电线的自然形态。",
+  "selection_rationale": "候选 #1 的笔触序列（后→前→前→前）最符合挂灯电线从后方绕过、在前方悬挂的物理逻辑，且与参考图完全一致，是唯一无误的选项。",
+  "top3": [
+    {
+      "rank": 1,
+      "option": "#1",
+      "track_id": "4",
+      "signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5",
+      "plausibility_score": 5,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从挂灯后方开始，绕过挂灯主体，最终在前方稳定悬挂。",
+      "reason": "完美匹配参考图中电线的物理路径和遮挡关系，是唯一完全正确的候选。"
+    },
+    {
+      "rank": 2,
+      "option": "#2",
+      "track_id": "15",
+      "signature": "off|空白||3.5;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||4.5",
+      "plausibility_score": 4,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从挂灯前方开始，短暂后退，再回到前方，最后被挂灯遮挡。",
+      "reason": "虽然有短暂遮挡，但整体路径合理，符合电线在空间中自然弯曲的形态。"
+    },
+    {
+      "rank": 3,
+      "option": "#3",
+      "track_id": "8",
+      "signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5",
+      "plausibility_score": 4,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从挂灯后方开始，持续后退，最后在前方出现。",
+      "reason": "路径虽不完全自然，但遮挡逻辑清晰，符合从后方绕到前方的意图。"
+    }
+  ],
+  "eliminated": [
+    {
+      "option": "#16",
+      "track_id": "11",
+      "signature": "off|空白||3.5;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5",
+      "reason": "笔触在挂灯后方开始，然后在挂灯前方结束，中间有两次遮挡，但整体路径不连贯，且最后的遮挡不符合挂灯的物理结构。"
+    }
+  ],
+  "parse_warnings": [],
+  "usage": {
+    "prompt_tokens": 4067,
+    "completion_tokens": 447,
+    "total_tokens": 4514
+  },
+  "timing_ms": {
+    "solve": 126,
+    "render": 10262,
+    "vlm": 25293,
+    "total": 35809
+  },
+  "occlusion_direction": "left_to_right",
+  "raw_response": "{\n  \"best_choice\": \"#1\",\n  \"top3_ranking\": [\"#1\", \"#2\", \"#3\"],\n  \"inferred_intent\": \"绘制一条从挂灯后方绕到前方的连续曲线，模拟真实悬挂电线的自然形态。\",\n  \"selection_rationale\": \"候选 #1 的笔触序列（后→前→前→前）最符合挂灯电线从后方绕过、在前方悬挂的物理逻辑，且与参考图完全一致，是唯一无误的选项。\",\n  \"top3_eval\": [\n    {\n      \"option\": \"#1\",\n      \"plausibility_score\": 5,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从挂灯后方开始，绕过挂灯主体，最终在前方稳定悬挂。\",\n      \"reason\": \"完美匹配参考图中电线的物理路径和遮挡关系，是唯一完全正确的候选。\"\n    },\n    {\n      \"option\": \"#2\",\n      \"plausibility_score\": 4,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从挂灯前方开始，短暂后退，再回到前方，最后被挂灯遮挡。\",\n      \"reason\": \"虽然有短暂遮挡，但整体路径合理，符合电线在空间中自然弯曲的形态。\"\n    },\n    {\n      \"option\": \"#3\",\n      \"plausibility_score\": 4,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从挂灯后方开始，持续后退，最后在前方出现。\",\n      \"reason\": \"路径虽不完全自然，但遮挡逻辑清晰，符合从后方绕到前方的意图。\"\n    }\n  ],\n  \"eliminated_implausible\": [\n    {\n      \"option\": \"#16\",\n      \"reason\": \"笔触在挂灯后方开始，然后在挂灯前方结束，中间有两次遮挡，但整体路径不连贯，且最后的遮挡不符合挂灯的物理结构。\"\n    }\n  ]\n}"
+}

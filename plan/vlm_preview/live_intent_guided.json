@@ -1,0 +1,64 @@
+{
+  "status": "ok",
+  "model": "Qwen3-VL-8B",
+  "intent_mode": "intent_guided",
+  "best_option": "#1",
+  "best_track_id": "4",
+  "best_signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5",
+  "inferred_intent": "彩带缠绕在吊灯线上，从灯罩后方绕至前方，形成一个连续的视觉路径。",
+  "selection_rationale": "候选 #1 最符合‘彩带缠绕在吊灯线上’的绘画意图，其笔触从灯罩后方开始，绕过灯罩前方，再回到后方，形成一个自然的缠绕路径，且遮挡关系物理上合理。",
+  "top3": [
+    {
+      "rank": 1,
+      "option": "#1",
+      "track_id": "4",
+      "signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5;band|3-4|layer-5|3.5;off|空白||3.5",
+      "plausibility_score": 5,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从灯罩后方开始，绕至前方，再回到后方，形成一个连续的缠绕路径。",
+      "reason": "完全符合‘彩带缠绕在吊灯线上’的意图，遮挡关系自然，视觉上连贯。"
+    },
+    {
+      "rank": 2,
+      "option": "#2",
+      "track_id": "15",
+      "signature": "off|空白||3.5;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||4.5",
+      "plausibility_score": 4,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从灯罩前方开始，绕至后方，再回到前方，形成一个折返路径。",
+      "reason": "虽然路径有折返，但整体仍能体现缠绕感，且遮挡关系合理。"
+    },
+    {
+      "rank": 3,
+      "option": "#3",
+      "track_id": "8",
+      "signature": "off|空白||4.5;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5",
+      "plausibility_score": 4,
+      "is_physically_plausible": true,
+      "perceived_behavior": "笔触从灯罩后方开始，绕至后方，再回到前方，形成一个折返路径。",
+      "reason": "路径虽有折返，但整体仍能体现缠绕感，且遮挡关系合理。"
+    }
+  ],
+  "eliminated": [
+    {
+      "option": "#16",
+      "track_id": "11",
+      "signature": "off|空白||3.5;band|3-4|layer-5|3.5;off|空白||;band|4-5|layer-5|4.5;off|空白||4.5;band|4-5|layer-5|4.5;off|空白||;band|3-4|layer-5|3.5;off|空白||3.5",
+      "reason": "笔触在灯罩后方开始，然后在灯罩前方结束，中间没有缠绕过程，完全违背‘彩带缠绕在吊灯线上’的意图。"
+    }
+  ],
+  "parse_warnings": [],
+  "usage": {
+    "prompt_tokens": 4078,
+    "completion_tokens": 469,
+    "total_tokens": 4547
+  },
+  "timing_ms": {
+    "solve": 187,
+    "render": 9577,
+    "vlm": 11417,
+    "total": 21287
+  },
+  "occlusion_direction": "left_to_right",
+  "raw_response": "{\n  \"best_choice\": \"#1\",\n  \"top3_ranking\": [\"#1\", \"#2\", \"#3\"],\n  \"inferred_intent\": \"彩带缠绕在吊灯线上，从灯罩后方绕至前方，形成一个连续的视觉路径。\",\n  \"selection_rationale\": \"候选 #1 最符合‘彩带缠绕在吊灯线上’的绘画意图，其笔触从灯罩后方开始，绕过灯罩前方，再回到后方，形成一个自然的缠绕路径，且遮挡关系物理上合理。\",\n  \"top3_eval\": [\n    {\n      \"option\": \"#1\",\n      \"plausibility_score\": 5,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从灯罩后方开始，绕至前方，再回到后方，形成一个连续的缠绕路径。\",\n      \"reason\": \"完全符合‘彩带缠绕在吊灯线上’的意图，遮挡关系自然，视觉上连贯。\"\n    },\n    {\n      \"option\": \"#2\",\n      \"plausibility_score\": 4,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从灯罩前方开始，绕至后方，再回到前方，形成一个折返路径。\",\n      \"reason\": \"虽然路径有折返，但整体仍能体现缠绕感，且遮挡关系合理。\"\n    },\n    {\n      \"option\": \"#3\",\n      \"plausibility_score\": 4,\n      \"is_physically_plausible\": true,\n      \"perceived_behavior\": \"笔触从灯罩后方开始，绕至后方，再回到前方，形成一个折返路径。\",\n      \"reason\": \"路径虽有折返，但整体仍能体现缠绕感，且遮挡关系合理。\"\n    }\n  ],\n  \"eliminated_implausible\": [\n    {\n      \"option\": \"#16\",\n      \"reason\": \"笔触在灯罩后方开始，然后在灯罩前方结束，中间没有缠绕过程，完全违背‘彩带缠绕在吊灯线上’的意图。\"\n    }\n  ]\n}"
+}
