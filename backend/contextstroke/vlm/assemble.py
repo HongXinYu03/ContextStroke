@@ -19,6 +19,7 @@ from .render import (
     png_bytes,
     render_candidate,
     render_reference,
+    render_segment_annotation,
     track_signature,
 )
 from .types import PackedImage, SelectConditions, SelectionPackage
@@ -61,6 +62,8 @@ def candidate_budget(conditions: SelectConditions, total: int, *, max_candidates
         fixed += 1
     if conditions.scene_overlay:
         fixed += 1
+    if conditions.segment_annotation:
+        fixed += 1
     pages = max(0, config.max_images() - fixed)
     cap = min(max_candidates if max_candidates is not None else config.max_candidates(), pages * 6)
     if total <= cap:
@@ -70,6 +73,8 @@ def candidate_budget(conditions: SelectConditions, total: int, *, max_candidates
 
 def image_labels(conditions: SelectConditions, option_count: int) -> list[str]:
     labels = ["图 1：无遮挡完整笔触参考图"]
+    if conditions.segment_annotation:
+        labels.append(f"图 {len(labels) + 1}：当前选中候选的分段标注（绿实线在前，红虚线在后）")
     if conditions.stroke_order:
         labels.append(f"图 {len(labels) + 1}：笔触顺序图（蓝为起点，红为终点，无遮挡）")
     if conditions.scene_overlay:
@@ -92,6 +97,7 @@ def assemble(
     seed: int,
     max_candidates: int | None = None,
     render_images: bool = True,
+    annotation_signature: str | None = None,
 ) -> SelectionPackage:
     rng = random.Random(seed)
     evaluated, truncated_from = candidate_budget(conditions, len(tracks), max_candidates=max_candidates)
@@ -115,16 +121,32 @@ def assemble(
         if render_images:
             rendered.append(render_candidate(scene, track, style=style, max_width=cell_w, max_height=cell_h))
 
+    segment_caption = ""
+    annotation_image: Image.Image | None = None
+    if conditions.segment_annotation:
+        if not annotation_signature:
+            raise ValueError("请先选中一条深度候选，再使用分段标注。")
+        annotated = next((track for track in tracks if track_signature(track) == annotation_signature), None)
+        if annotated is None:
+            raise ValueError("没有匹配的深度候选，请重新选择后再选优。")
+        annotation_image, _segments, segment_caption = render_segment_annotation(
+            scene, annotated, max_side=config.ref_max_side()
+        )
+
     labels = image_labels(conditions, len(chosen))
+    sheet_condition = "solid_mask" if conditions.solid_mask else "base"
     images: list[PackedImage] = []
     if render_images:
         cursor = 0
         reference = render_reference(scene, stroke, max_side=config.ref_max_side(), order=False)
-        images.append(_pack(labels[cursor], reference))
+        images.append(_pack(labels[cursor], reference, "base"))
         cursor += 1
+        if annotation_image is not None:
+            images.append(_pack(labels[cursor], annotation_image, "segment_annotation"))
+            cursor += 1
         if conditions.stroke_order:
             order_image = render_reference(scene, stroke, max_side=config.ref_max_side(), order=True)
-            images.append(_pack(labels[cursor], order_image))
+            images.append(_pack(labels[cursor], order_image, "stroke_order"))
             cursor += 1
         if conditions.scene_overlay:
             overlay_bytes = render_graph_overlay_png(
@@ -136,18 +158,18 @@ def assemble(
                 root=scene_paths.scenes_root(),
             )
             overlay = _limit_side(Image.open(io_bytes(overlay_bytes)).convert("RGB"), config.ref_max_side())
-            images.append(_pack(labels[cursor], overlay))
+            images.append(_pack(labels[cursor], overlay, "scene_overlay"))
             cursor += 1
         sheets = build_contact_sheets(list(zip(option_to_track, rendered)))
         for sheet in sheets:
-            images.append(_pack(labels[cursor], sheet))
+            images.append(_pack(labels[cursor], sheet, sheet_condition))
             cursor += 1
 
     triplet_text = ""
     if conditions.scene_triplets:
         triplet_text = direct_triplet_text(scene, stroke, conditions.scene_scope, conditions.triplet_depth)
     legend = color_legend(scene, rng) if conditions.solid_mask else ""
-    composed = compose_prompt(
+    composed, blocks = compose_prompt(
         conditions,
         image_labels=labels,
         options=list(option_to_track),
@@ -155,8 +177,10 @@ def assemble(
         occlusion_direction=direction,
         triplet_text=triplet_text,
         legend_text=legend,
+        segment_text=segment_caption,
     )
-    prompt = conditions.prompt_override.strip() or composed
+    override = conditions.prompt_override.strip()
+    prompt = override or composed
     return SelectionPackage(
         images=images,
         prompt=prompt,
@@ -169,12 +193,14 @@ def assemble(
         truncated_from=truncated_from,
         seed=seed,
         conditions=conditions,
+        prompt_blocks=blocks,
+        prompt_overridden=bool(override),
     )
 
 
-def _pack(label: str, image: Image.Image) -> PackedImage:
+def _pack(label: str, image: Image.Image, condition: str) -> PackedImage:
     rgb = image.convert("RGB")
-    return PackedImage(label=label, png=png_bytes(rgb), width=rgb.width, height=rgb.height)
+    return PackedImage(label=label, png=png_bytes(rgb), width=rgb.width, height=rgb.height, condition=condition)
 
 
 def io_bytes(payload: bytes):

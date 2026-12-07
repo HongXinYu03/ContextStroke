@@ -2,7 +2,7 @@
 
 把二维笔触映射到预分割图层组成的 2.5D 场景里：判断笔触相对各主体的前后关系，并给出多种深度带候选。
 
-灵感来自 Skippy 的 on/off / 深度候选思路，以及 AniGraphic 一类分层平面展示。当前阶段只做**离散深度位置判断**，不重建三维曲线；视觉语言模型（如 Qwen-VL）留作后续扩展。
+灵感来自 Skippy 的 on/off / 深度候选思路，以及 AniGraphic 一类分层平面展示。当前阶段做**离散深度位置判断**，不重建三维曲线。深度候选可以交给本机 Qwen3-VL 选优；模型加载在后端进程里，没有单独的推理服务。
 
 ## 功能概览
 
@@ -41,32 +41,37 @@ ContextStroke/
 
 ## 启动
 
-### 1. 后端
+日常只开两个进程。深度候选求解和 Qwen3-VL 都在后端这一个进程里：松笔走 `POST /api/solve`，点「Qwen-VL 选优」走同一个进程里的模型。不要再另起模型服务，也不要激活仓库上一级的 `.venv-vllm`。`backend/.venv` 在这台机器上不存在。
 
-```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
-# windows
-.\.venv\Scripts\python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
-# mac os
-./.venv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
+### 1. 后端（求解 + 模型）
+
+在 `backend` 目录执行。`sv` 是已经跑通过 Qwen3-VL-8B 的环境。`CUDA_VISIBLE_DEVICES=1` 只占用空闲的那张 4090，编号以 `nvidia-smi` 为准。
+
+```bash
+cd /home/ubuntu/workspace/HXY/ContextStroke/backend
+CUDA_VISIBLE_DEVICES=1 /home/ubuntu/miniconda3/envs/sv/bin/python -m uvicorn contextstroke.server.api:app --host 127.0.0.1 --port 8001
 ```
 
-健康检查：`http://127.0.0.1:8001/api/health`
+权重默认是 `/home/ubuntu/workspace/HXY/modelscope/models/Qwen3-VL-8B`，可用 `VLM_MODEL_PATH` 修改，见 `backend/.env.example`。第一次选优才会把权重载入显存，之后留在这个进程里。
+
+确认：
+
+- 求解接口：`http://127.0.0.1:8001/api/health`
+- 模型：`http://127.0.0.1:8001/api/vlm/status`（`reachable` 表示权重在磁盘上；`loaded` 表示已经在显存里）
+
+没有 GPU、只想看深度候选时，可以用另一台机器上自己建的虚拟环境跑同一个 uvicorn 命令。那个环境做不了选优。
 
 ### 2. 前端
 
 另开一个终端：
 
-```powershell
-cd frontend
+```bash
+cd /home/ubuntu/workspace/HXY/ContextStroke/frontend
 npm install
 npm run dev
 ```
 
-浏览器打开：`http://127.0.0.1:5174/`  
-Vite 会把 `/api` 代理到 `8001`。
+浏览器打开：`http://127.0.0.1:5174/`。Vite 会把 `/api` 代理到 `8001`，求解和选优都走这里。
 
 ### 3. 测试（可选）
 
@@ -142,6 +147,6 @@ npm run type-check
 
 ## 现状与后续
 
-已完成：分层展示、深度编辑、图层增删合并与变换、背景层、按 on 段的深度带候选、on/off 边界贴合。
+已完成：分层展示、深度编辑、图层增删合并与变换、背景层、按 on 段的深度带候选、on/off 边界贴合，以及在后端进程内用 Qwen3-VL 对深度候选选优。
 
-计划中：用视觉模型辅助理解图层/深度；更完整的笔触三维形态（而不只是前后槽位）。
+计划中：更完整的笔触三维形态（而不只是前后槽位）。

@@ -49,6 +49,7 @@ import type {
   WorkspaceView,
 } from './types'
 import { loadVlmSettings } from './vlmSettings'
+import { locale, setLocale, setTheme, t, themeName } from './i18n'
 
 const scenes = ref<SceneSummary[]>([])
 const scene = ref<SceneDetail | null>(null)
@@ -684,6 +685,10 @@ async function runVlm() {
         scene_overlay: settings.scene_overlay,
         solid_mask: settings.solid_mask,
         intent_rules: settings.intent_rules,
+        segment_annotation: settings.segment_annotation,
+        annotation_signature: settings.segment_annotation && selectedTrack.value
+          ? trackSignature(selectedTrack.value.segments)
+          : null,
         prompt_override: settings.promptDraft.trim(),
         seed: settings.promptDraft.trim() ? settings.promptSeed : null,
       },
@@ -838,16 +843,24 @@ watch(depthSignature, (value, previous) => {
   <div class="app">
     <header class="topbar">
       <div class="brand">ContextStroke</div>
+      <div class="pref-switch" role="group" aria-label="theme">
+        <button type="button" :class="{ active: themeName === 'day' }" @click="setTheme('day')">日</button>
+        <button type="button" :class="{ active: themeName === 'night' }" @click="setTheme('night')">夜</button>
+      </div>
+      <div class="pref-switch" role="group" aria-label="language">
+        <button type="button" :class="{ active: locale === 'zh' }" @click="setLocale('zh')">中</button>
+        <button type="button" :class="{ active: locale === 'en' }" @click="setLocale('en')">EN</button>
+      </div>
       <button type="button" class="vlm-pill" :class="vlmDot" :title="vlmStatus?.error || vlmStatus?.base_url || ''" @click="refreshVlmStatus">
         <i />
-        {{ vlmRunning ? '选优中' : vlmStatus?.model || 'Qwen-VL' }}
+        {{ vlmRunning ? t('selectingShort') : vlmStatus?.model || 'Qwen-VL' }}
       </button>
       <div class="modes" role="group" aria-label="视图模式">
         <button type="button" :class="{ active: mode === 'draw' }" :aria-pressed="mode === 'draw'" @click="mode = 'draw'">
-          绘制
+          {{ t('draw') }}
         </button>
         <button type="button" :class="{ active: mode === 'edit' }" :aria-pressed="mode === 'edit'" @click="mode = 'edit'">
-          调整
+          {{ t('edit') }}
         </button>
         <button
           type="button"
@@ -855,7 +868,7 @@ watch(depthSignature, (value, previous) => {
           :aria-pressed="mode === 'observe'"
           @click="mode = 'observe'"
         >
-          观察
+          {{ t('observe') }}
         </button>
       </div>
       <button
@@ -867,7 +880,7 @@ watch(depthSignature, (value, previous) => {
         :title="showLayerBorders ? '隐藏图层边框' : '显示图层边框'"
         @click="showLayerBorders = !showLayerBorders"
       >
-        {{ showLayerBorders ? '隐藏边框' : '显示边框' }}
+        {{ t('edges') }}
       </button>
       <button
         type="button"
@@ -878,7 +891,7 @@ watch(depthSignature, (value, previous) => {
         :title="showGraph ? '隐藏 3D 画布上的场景图' : '在 3D 画布上显示场景图'"
         @click="showGraph = !showGraph"
       >
-        {{ showGraph ? '隐藏场景图' : '显示场景图' }}
+        {{ t('sceneGraph') }}
       </button>
       <button
         type="button"
@@ -889,7 +902,7 @@ watch(depthSignature, (value, previous) => {
         :title="showSolidMask ? '切换回原始图层纹理显示' : '在场景中直接以同掩膜高区分度纯色 Mask 显示'"
         @click="showSolidMask = !showSolidMask"
       >
-        crop显示
+        {{ t('mask') }}
       </button>
       <div class="modes view-switch" role="group" aria-label="工作区视图">
         <button
@@ -898,7 +911,7 @@ watch(depthSignature, (value, previous) => {
           :aria-pressed="workspaceView === 'viewport'"
           @click="setWorkspaceView('viewport')"
         >
-          场景
+          {{ t('viewScene') }}
         </button>
         <button
           type="button"
@@ -906,7 +919,7 @@ watch(depthSignature, (value, previous) => {
           :aria-pressed="workspaceView === 'split'"
           @click="setWorkspaceView('split')"
         >
-          分栏
+          {{ t('split') }}
         </button>
         <button
           type="button"
@@ -914,12 +927,12 @@ watch(depthSignature, (value, previous) => {
           :aria-pressed="workspaceView === 'graph'"
           @click="setWorkspaceView('graph')"
         >
-          拓扑图
+          {{ t('topo') }}
         </button>
       </div>
       <div class="scene-tools">
         <label v-if="scenes.length > 0" class="scene-picker">
-          场景
+          {{ t('scene') }}
           <select
             :value="scene?.id ?? ''"
             :disabled="layerBusy || loading"
@@ -929,21 +942,21 @@ watch(depthSignature, (value, previous) => {
           </select>
         </label>
         <div class="png-export">
-          <button type="button" :disabled="!scene || loading" title="重命名、删除、导出和笔触顺序" @click="pngMenuOpen = !pngMenuOpen">
-            场景
+          <button type="button" class="scene-menu-btn" :disabled="!scene || loading" @click="pngMenuOpen = !pngMenuOpen">
+            {{ t('sceneMenu') }}
           </button>
           <div v-if="pngMenuOpen" class="png-menu" role="menu">
             <button type="button" role="menuitem" :disabled="!scene || layerBusy || loading" @click="pngMenuOpen = false; openRenameDialog()">
-              重命名
+              {{ t('rename') }}
             </button>
             <button type="button" role="menuitem" class="danger-btn" :disabled="!scene || layerBusy || loading" @click="pngMenuOpen = false; openDeleteDialog()">
-              删除
+              {{ t('delete') }}
             </button>
             <button type="button" role="menuitem" :disabled="!scene || layerBusy" @click="pngMenuOpen = false; onExportScene()">
-              导出场景
+              {{ t('exportScene') }}
             </button>
             <button type="button" role="menuitem" :disabled="layerBusy" @click="pngMenuOpen = false; importInput?.click()">
-              导入场景
+              {{ t('importScene') }}
             </button>
             <div class="png-menu-sep" />
             <button
@@ -955,7 +968,7 @@ watch(depthSignature, (value, previous) => {
               title="用蓝到红渐变显示当前深度候选，并保留笔触与主体的前后关系。绘制过程中仍是白线。"
               @click="orderPreview = !orderPreview; pngMenuOpen = false"
             >
-              {{ orderPreview ? '关闭笔触顺序预览' : '笔触顺序预览' }}
+              {{ orderPreview ? t('strokePreviewOff') : t('strokePreview') }}
             </button>
             <button
               type="button"
@@ -964,10 +977,10 @@ watch(depthSignature, (value, previous) => {
               title="导出当前深度候选的笔触顺序渐变，保留与主体的前后遮挡"
               @click="onExportStrokeOrder"
             >
-              导出笔触顺序
+              {{ t('exportStroke') }}
             </button>
             <div class="png-menu-sep" />
-            <div class="png-menu-title">原图导出</div>
+            <div class="png-menu-title">{{ t('exportOrig') }}</div>
             <button
               type="button"
               role="menuitem"
@@ -975,7 +988,7 @@ watch(depthSignature, (value, previous) => {
               :title="canExportStrokePng ? '' : '请先选择一条深度候选'"
               @click="onExportPng('occlude')"
             >
-              真遮挡
+              {{ t('occlude') }}
             </button>
             <button
               type="button"
@@ -984,9 +997,9 @@ watch(depthSignature, (value, previous) => {
               :title="canExportStrokePng ? '' : '请先选择一条深度候选'"
               @click="onExportPng('ghost')"
             >
-              遮挡可辨
+              {{ t('ghost') }}
             </button>
-            <button type="button" role="menuitem" @click="onExportPng('clean')">无笔触</button>
+            <button type="button" role="menuitem" @click="onExportPng('clean')">{{ t('clean') }}</button>
             <button
               type="button"
               role="menuitem"
@@ -998,10 +1011,10 @@ watch(depthSignature, (value, previous) => {
               "
               @click="onExportPng('stroke')"
             >
-              仅笔触
+              {{ t('strokeOnly') }}
             </button>
             <div class="png-menu-sep" />
-            <div class="png-menu-title">纯色 Mask 导出</div>
+            <div class="png-menu-title">{{ t('exportMask') }}</div>
             <button
               type="button"
               role="menuitem"
@@ -1009,7 +1022,7 @@ watch(depthSignature, (value, previous) => {
               :title="canExportStrokePng ? '各前景主体同掩膜高区分度纯色 + 真遮挡笔触' : '请先选择一条深度候选'"
               @click="onExportPng('mask-occlude')"
             >
-              纯色 · 真遮挡
+              {{ t('maskOcclude') }}
             </button>
             <button
               type="button"
@@ -1018,7 +1031,7 @@ watch(depthSignature, (value, previous) => {
               :title="canExportStrokePng ? '各前景主体同掩膜高区分度纯色 + 遮挡可辨笔触' : '请先选择一条深度候选'"
               @click="onExportPng('mask-ghost')"
             >
-              纯色 · 遮挡可辨
+              {{ t('maskGhost') }}
             </button>
             <button
               type="button"
@@ -1026,7 +1039,7 @@ watch(depthSignature, (value, previous) => {
               title="各前景主体保持原掩膜的纯色分割底图"
               @click="onExportPng('mask-clean')"
             >
-              纯色 · 无笔触
+              {{ t('maskClean') }}
             </button>
             <button
               type="button"
@@ -1039,7 +1052,7 @@ watch(depthSignature, (value, previous) => {
               "
               @click="onExportPng('mask-stroke')"
             >
-              纯色 · 仅笔触
+              {{ t('maskStroke') }}
             </button>
           </div>
         </div>
@@ -1052,7 +1065,7 @@ watch(depthSignature, (value, previous) => {
         />
       </div>
     </header>
-    <p v-if="loading" class="banner">正在加载场景…</p>
+    <p v-if="loading" class="banner">{{ t('loadingScene') }}</p>
     <p v-else-if="!scene && error" class="banner error">{{ error }}</p>
     <main v-else-if="scene" class="workspace">
       <LayerPanel
@@ -1121,7 +1134,7 @@ watch(depthSignature, (value, previous) => {
             :aria-selected="rightTab === 'candidates'"
             @click="rightTab = 'candidates'"
           >
-            深度候选
+            {{ t('depthCandidates') }}
           </button>
           <button
             type="button"
@@ -1130,7 +1143,7 @@ watch(depthSignature, (value, previous) => {
             :aria-selected="rightTab === 'graph'"
             @click="rightTab = 'graph'"
           >
-            场景图
+            {{ t('sceneGraph') }}
             <span v-if="graph" class="tab-badge">{{ graph.nodes.length }}</span>
           </button>
         </div>
@@ -1185,34 +1198,35 @@ watch(depthSignature, (value, previous) => {
       :scene-id="scene?.id ?? null"
       :depths="currentDepths()"
       :stroke="stroke"
+      :annotation-signature="selectedTrack ? trackSignature(selectedTrack.segments) : ''"
       @close="vlmDebugOpen = false"
     />
 
     <div v-if="renameDialogOpen" class="modal-backdrop" @click.self="closeRenameDialog">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rename-scene-title">
-        <h3 id="rename-scene-title" class="modal-title">重命名场景</h3>
-        <p class="modal-desc">修改后将同步重命名后端场景文件夹（当前文件夹：<code>{{ scene?.id }}</code>）。</p>
+        <h3 id="rename-scene-title" class="modal-title">{{ t('renameTitle') }}</h3>
+        <p class="modal-desc">{{ t('renameDesc') }} <code>{{ scene?.id }}</code></p>
         <input
           ref="renameInputRef"
           v-model="renameInputValue"
           type="text"
           class="modal-input"
           maxlength="40"
-          placeholder="输入新的场景名称"
+          :placeholder="t('renamePh')"
           :disabled="layerBusy"
           @keydown.enter="confirmRenameScene"
           @keydown.escape="closeRenameDialog"
         />
         <p v-if="renameError" class="modal-error">{{ renameError }}</p>
         <div class="modal-actions">
-          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeRenameDialog">取消</button>
+          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeRenameDialog">{{ t('cancel') }}</button>
           <button
             type="button"
             class="modal-btn primary"
             :disabled="layerBusy || !renameInputValue.trim()"
             @click="confirmRenameScene"
           >
-            {{ layerBusy ? '保存中…' : '确认重命名' }}
+            {{ layerBusy ? t('saving') : t('confirmRename') }}
           </button>
         </div>
       </div>
@@ -1226,16 +1240,15 @@ watch(depthSignature, (value, previous) => {
         aria-labelledby="delete-scene-title"
         @keydown.escape="closeDeleteDialog"
       >
-        <h3 id="delete-scene-title" class="modal-title">删除场景</h3>
+        <h3 id="delete-scene-title" class="modal-title">{{ t('deleteTitle') }}</h3>
         <p class="modal-desc">
-          确定要删除场景「<strong>{{ scene?.name }}</strong>」（文件夹：<code>{{ scene?.id }}</code>）吗？
-          后端对应的场景文件夹及全部图层将被永久删除，无法恢复。
+          <strong>{{ scene?.name }}</strong> · <code>{{ scene?.id }}</code>. {{ t('deleteDesc') }}
         </p>
         <p v-if="deleteError" class="modal-error">{{ deleteError }}</p>
         <div class="modal-actions">
-          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeDeleteDialog">取消</button>
+          <button type="button" class="modal-btn" :disabled="layerBusy" @click="closeDeleteDialog">{{ t('cancel') }}</button>
           <button type="button" class="modal-btn danger" :disabled="layerBusy" @click="confirmDeleteScene">
-            {{ layerBusy ? '删除中…' : '确认删除' }}
+            {{ layerBusy ? t('deleting') : t('confirmDelete') }}
           </button>
         </div>
       </div>

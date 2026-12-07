@@ -97,8 +97,8 @@ def canonicalize_order(
     return list(reversed(points)), "left_to_right"
 
 
-def compute_occlusion_summary(scene: Scene, track: dict) -> dict:
-    """Pixel occlusion sequence. Direction is canonical, not necessarily draw order."""
+def occlusion_runs(scene: Scene, track: dict) -> tuple[str, list[dict]]:
+    """Canonical 1px runs. Subject runs carry the front/behind relation of this track."""
     raw = flatten_track_points(track)
     ordered, direction = canonicalize_order(raw)
     dense = _dense_samples(ordered)
@@ -130,18 +130,46 @@ def compute_occlusion_summary(scene: Scene, track: dict) -> dict:
             cleaned[-1]["points"].extend(run["points"])
         else:
             cleaned.append(run)
+    return direction, cleaned
 
-    interactions: list[dict] = []
-    for run in cleaned:
+
+def segment_records(runs: list[dict]) -> list[dict]:
+    records: list[dict] = []
+    step = 0
+    for run in runs:
         if run["name"] is None:
             continue
-        interactions.append(
+        step += 1
+        records.append(
             {
+                "step": step,
                 "object_name": run["name"],
                 "relation": run["relation"],
                 "arc_px": round(_arc_len(run["points"]), 1),
             }
         )
+    return records
+
+
+def segment_text(records: list[dict]) -> str:
+    lines = []
+    for item in records:
+        side = "前方" if item["relation"] == "in_front_of" else "后方"
+        lines.append(f"{item['step']}. {item['object_name']}，{side}，{item['arc_px']}px")
+    return "\n".join(lines)
+
+
+def compute_occlusion_summary(scene: Scene, track: dict) -> dict:
+    """Pixel occlusion sequence. Direction is canonical, not necessarily draw order."""
+    direction, cleaned = occlusion_runs(scene, track)
+    interactions = [
+        {
+            "object_name": item["object_name"],
+            "relation": item["relation"],
+            "arc_px": item["arc_px"],
+        }
+        for item in segment_records(cleaned)
+    ]
     text = " → ".join(
         f"{item['object_name']}({'前' if item['relation'] == 'in_front_of' else '后'})" for item in interactions
     )
@@ -151,6 +179,37 @@ def compute_occlusion_summary(scene: Scene, track: dict) -> dict:
         "ordered_interactions": interactions,
         "visible_breaks_count": _visible_breaks(interactions),
     }
+
+
+def render_segment_annotation(scene: Scene, track: dict, *, max_side: int) -> tuple[Image.Image, list[dict], str]:
+    """Green solid = in front, red dashed = behind, gray = background. Badge numbers match the text."""
+    _direction, cleaned = occlusion_runs(scene, track)
+    records = segment_records(cleaned)
+    box = crop_box(scene)
+    scale, width, height = fit_scale(box, max_side, max_side)
+    canvases = depth_canvases(scene, "orig")
+    resized = _resized_depths(canvases, box, (width, height), "orig") if canvases else {}
+    image = _composite(resized, (width, height), "orig") if resized else Image.new("RGBA", (width, height), (0, 0, 0, 255))
+    width_px = config.stroke_px()
+    badge_r = max(10, int(round(min(width, height) * 0.018)))
+    font = _load_cjk_font(max(12, badge_r))
+    draw = ImageDraw.Draw(image)
+    step = 0
+    for run in cleaned:
+        mapped = [((point[0] - box[0]) * scale, (point[1] - box[1]) * scale) for point in run["points"]]
+        if run["name"] is None:
+            _draw_polyline(image, mapped, (226, 232, 240), max(3, width_px - 2))
+            continue
+        step += 1
+        if run["relation"] == "in_front_of":
+            _draw_polyline(image, mapped, (34, 197, 94), width_px)
+            badge = (22, 163, 74, 240)
+        else:
+            _draw_dashed(image, mapped, (244, 63, 94), width_px)
+            badge = (225, 29, 72, 240)
+        mid = mapped[len(mapped) // 2]
+        _draw_badge(draw, mid, str(step), badge_r, badge, font)
+    return image.convert("RGB"), records, segment_text(records)
 
 
 def _visible_breaks(interactions: list[dict]) -> int:
@@ -321,6 +380,70 @@ def _map_points(
     scale: float,
 ) -> list[tuple[float, float]]:
     return [((x - box[0]) * scale, (y - box[1]) * scale) for x, y in points]
+
+
+def _draw_dashed(
+    canvas: Image.Image,
+    points: list[tuple[float, float]],
+    rgb: tuple[int, int, int],
+    width: int,
+    dash_on: float = 12.0,
+    dash_off: float = 6.0,
+) -> None:
+    if len(points) < 2:
+        return
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    period = dash_on + dash_off
+    traveled = 0.0
+    current: list[tuple[float, float]] = []
+
+    def flush() -> None:
+        if len(current) >= 2:
+            draw.line(current, fill=(*rgb, 255), width=width, joint="curve")
+        current.clear()
+
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        length = math.hypot(x1 - x0, y1 - y0)
+        if length <= 1e-6:
+            continue
+        pos = 0.0
+        while pos < length:
+            phase = traveled % period
+            drawing = phase < dash_on
+            remain = (dash_on - phase) if drawing else (period - phase)
+            step = min(remain, length - pos)
+            t0 = pos / length
+            t1 = (pos + step) / length
+            start = (x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0)
+            end = (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1)
+            if drawing:
+                if not current:
+                    current.append(start)
+                current.append(end)
+                if step >= remain - 1e-6:
+                    flush()
+            else:
+                flush()
+            pos += step
+            traveled += step
+    flush()
+    canvas.alpha_composite(layer)
+
+
+def _draw_badge(
+    draw: ImageDraw.ImageDraw,
+    center: tuple[float, float],
+    label: str,
+    radius: int,
+    fill: tuple[int, int, int, int],
+    font: ImageFont.ImageFont,
+) -> None:
+    x, y = center
+    draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=fill, outline=(255, 255, 255, 255), width=2)
+    bbox = draw.textbbox((0, 0), label, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    draw.text((x - tw / 2 - bbox[0], y - th / 2 - bbox[1] - 1), label, fill=(255, 255, 255, 255), font=font)
 
 
 def _draw_polyline(canvas: Image.Image, points: list[tuple[float, float]], rgb: tuple[int, int, int], width: int) -> None:

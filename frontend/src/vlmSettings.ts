@@ -12,9 +12,11 @@ export const defaultVlmFlags = (): VlmFlags => ({
   scene_overlay: false,
   solid_mask: false,
   intent_rules: false,
+  segment_annotation: false,
   autoRun: false,
   usePromptDraft: false,
   promptDraft: '',
+  promptBlocks: [],
   promptSeed: null,
 })
 
@@ -30,6 +32,7 @@ export function loadVlmSettings(): VlmFlags {
       ...parsed,
       scene_scope: parsed.scene_scope === 'local' ? 'local' : 'global',
       promptDraft: typeof parsed.promptDraft === 'string' ? parsed.promptDraft : '',
+      promptBlocks: normalizeBlocks(parsed.promptBlocks),
       promptSeed: seed,
       usePromptDraft: Boolean(parsed.usePromptDraft),
     }
@@ -40,4 +43,14 @@ export function loadVlmSettings(): VlmFlags {
 
 export function saveVlmSettings(flags: VlmFlags) {
   localStorage.setItem(KEY, JSON.stringify(flags))
+}
+
+function normalizeBlocks(value: unknown): VlmFlags['promptBlocks'] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const block = item as Partial<VlmFlags['promptBlocks'][number]>
+    if (typeof block.condition !== 'string' || typeof block.text !== 'string') return []
+    return [{ condition: block.condition, title: typeof block.title === 'string' ? block.title : '', text: block.text }]
+  })
 }

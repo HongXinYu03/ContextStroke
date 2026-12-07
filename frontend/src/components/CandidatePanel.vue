@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { bandHex, OFF_LABEL, offHex, type BandColorMap } from '../bands'
+import { fetchSegmentAnnotation } from '../api'
 import { trackSignature } from '../strokeFile'
-import type { SolveResult, Track, VlmFlags, VlmSelectResult } from '../types'
+import type { SegmentRecord, SolveResult, Track, VlmFlags, VlmSelectResult } from '../types'
+import { conditionColor } from '../conditionColors'
 import { loadVlmSettings, saveVlmSettings } from '../vlmSettings'
+import { t } from '../i18n'
 
 const props = defineProps<{
   result: SolveResult | null
@@ -28,12 +31,38 @@ const flags = ref<VlmFlags>(loadVlmSettings())
 const sortMode = ref<'geometry' | 'vlm'>('geometry')
 const advanced = ref(false)
 const vlmOpen = ref(localStorage.getItem('contextstroke-vlm-open') === '1')
+const segmentsOpen = ref(false)
+const segments = ref<SegmentRecord[]>([])
+const segmentError = ref('')
+const segmentBusy = ref(false)
 
 watch(vlmOpen, (open) => localStorage.setItem('contextstroke-vlm-open', open ? '1' : '0'))
 
-watch(flags, (value) => saveVlmSettings(value), { deep: true })
+watch(
+  flags,
+  (value) => {
+    const latest = loadVlmSettings()
+    saveVlmSettings({
+      ...value,
+      promptDraft: latest.promptDraft,
+      promptBlocks: latest.promptBlocks,
+      promptSeed: latest.promptSeed,
+      usePromptDraft: latest.usePromptDraft,
+    })
+  },
+  { deep: true },
+)
 
 const canRunVlm = computed(() => props.hasStroke && (props.result?.tracks.length ?? 0) > 0 && !props.vlmRunning)
+const selectedSignature = computed(() => {
+  const track = props.result?.tracks.find((item) => item.id === props.selectedId)
+  return track ? trackSignature(track.segments) : ''
+})
+watch(selectedSignature, () => {
+  segments.value = []
+  segmentError.value = ''
+  if (segmentsOpen.value && selectedSignature.value) void loadSegments()
+})
 
 const shownTracks = computed(() => {
   const tracks = props.result?.tracks ?? []
@@ -73,6 +102,56 @@ const emit = defineEmits<{
   'vlm-debug': [tab: 'images' | 'prompt' | 'raw']
 }>()
 
+async function loadSegments() {
+  if (!props.sceneId || !selectedSignature.value || segmentBusy.value) return
+  segmentBusy.value = true
+  segmentError.value = ''
+  try {
+    const payload = await fetchSegmentAnnotation({
+      scene: props.sceneId,
+      depths: props.depths,
+      stroke: props.stroke,
+      signature: selectedSignature.value,
+    })
+    segments.value = payload.segments
+  } catch (reason) {
+    segmentError.value = reason instanceof Error ? reason.message : '分段关系读取失败'
+  } finally {
+    segmentBusy.value = false
+  }
+}
+
+function toggleSegments() {
+  segmentsOpen.value = !segmentsOpen.value
+  if (segmentsOpen.value && !segments.value.length) void loadSegments()
+}
+
+async function exportSegment() {
+  if (!props.sceneId || !selectedSignature.value || segmentBusy.value) return
+  segmentBusy.value = true
+  segmentError.value = ''
+  try {
+    const payload = await fetchSegmentAnnotation({
+      scene: props.sceneId,
+      depths: props.depths,
+      stroke: props.stroke,
+      signature: selectedSignature.value,
+    })
+    segments.value = payload.segments
+    const bytes = Uint8Array.from(atob(payload.png_base64), (char) => char.charCodeAt(0))
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${props.sceneId}-segment-annotation.png`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  } catch (reason) {
+    segmentError.value = reason instanceof Error ? reason.message : '导出分段标注失败'
+  } finally {
+    segmentBusy.value = false
+  }
+}
+
 function saveAndRun() {
   if (!canRunVlm.value) return
   saveVlmSettings(flags.value)
@@ -92,15 +171,15 @@ function selectSignature(signature: string) {
 function badge(track: Track): { text: string; title: string; kind: string } | null {
   const signature = trackSignature(track.segments)
   const top = props.vlmResult?.top3.find((item) => item.signature === signature)
-  if (top?.rank === 1) return { text: 'VLM 首选', title: top.reason, kind: 'best' }
-  if (top) return { text: `VLM #${top.rank}`, title: top.reason, kind: 'rank' }
+  if (top?.rank === 1) return { text: t('vlmBest'), title: top.reason, kind: 'best' }
+  if (top) return { text: `#${top.rank}`, title: top.reason, kind: 'rank' }
   const eliminated = props.vlmResult?.eliminated.find((item) => item.signature === signature)
-  if (eliminated) return { text: '不合理', title: eliminated.reason, kind: 'bad' }
+  if (eliminated) return { text: t('vlmBad'), title: eliminated.reason, kind: 'bad' }
   return null
 }
 
 function costText(track: Track): string {
-  return track.cost === null ? '' : `深度变化 ${track.cost}`
+  return track.cost === null ? '' : `${t('depthCost')} ${track.cost}`
 }
 
 function onColorInput(label: string, event: Event) {
@@ -119,8 +198,8 @@ function onStrokeFileChange(event: Event) {
 <template>
   <aside class="panel">
     <header class="panel-title">
-      <h2>深度候选</h2>
-      <button type="button" :disabled="!hasStroke && !result" @click="emit('clear')">清除笔触</button>
+      <h2>{{ t('depthCandidates') }}</h2>
+      <button type="button" :disabled="!hasStroke && !result" @click="emit('clear')">{{ t('clearStroke') }}</button>
     </header>
     <div class="stroke-io">
       <button
@@ -129,7 +208,7 @@ function onStrokeFileChange(event: Event) {
         title="导入带笔触信息的深度候选 JSON，自动重算并恢复对应候选"
         @click="strokeInput?.click()"
       >
-        导入候选
+        {{ t('importCandidate') }}
       </button>
       <button
         type="button"
@@ -141,7 +220,10 @@ function onStrokeFileChange(event: Event) {
         "
         @click="emit('export-candidate')"
       >
-        导出选中候选
+        {{ t('exportCandidate') }}
+      </button>
+      <button type="button" :disabled="!selectedSignature || segmentBusy" @click="exportSegment">
+        {{ t('exportSegment') }}
       </button>
       <input
         ref="strokeInput"
@@ -153,72 +235,74 @@ function onStrokeFileChange(event: Event) {
     </div>
     <section class="vlm" :class="{ collapsed: !vlmOpen }">
       <button type="button" class="vlm-toggle" :aria-expanded="vlmOpen" @click="vlmOpen = !vlmOpen">
-        <span class="vlm-title">{{ vlmOpen ? '收起' : '展开' }} Qwen-VL </span>
-        <span v-if="!vlmOpen && vlmRunning" class="chip">解析中 {{ vlmElapsed }}</span>
-        <span v-else-if="!vlmOpen && vlmResult?.best_track_id" class="chip">首选候选 {{ vlmResult.best_track_id }}</span>
+        <span class="vlm-title">{{ vlmOpen ? t('collapseVlm') : t('expandVlm') }}</span>
+        <span v-if="!vlmOpen && vlmRunning" class="chip">{{ t('selecting') }} {{ vlmElapsed }}</span>
+        <span v-else-if="!vlmOpen && vlmResult?.best_track_id" class="chip">{{ t('bestTrack') }} {{ vlmResult.best_track_id }}</span>
       </button>
       <template v-if="vlmOpen">
       <input
         v-model="flags.user_intent"
         class="intent"
         type="text"
-        placeholder="绘画意图，留空则按物理常识"
+        :placeholder="t('intentPh')"
+        :style="{ borderColor: conditionColor('user_intent') }"
         @keydown.enter="saveAndRun"
       />
       <div class="vlm-actions">
         <button type="button" :disabled="!canRunVlm" @click="saveAndRun">
-          {{ vlmRunning ? `选优中 ${vlmElapsed}` : 'Qwen-VL 选优' }}
+          {{ vlmRunning ? `${t('selecting')} ${vlmElapsed}` : t('runVlm') }}
         </button>
-        <button v-if="vlmRunning" type="button" @click="emit('vlm-cancel')">取消</button>
-        <button type="button" :disabled="!sceneId || stroke.length < 2" @click="emit('vlm-debug', 'prompt')">编辑提示词</button>
+        <button v-if="vlmRunning" type="button" @click="emit('vlm-cancel')">{{ t('cancel') }}</button>
+        <button type="button" :disabled="!sceneId || stroke.length < 2" @click="emit('vlm-debug', 'prompt')">{{ t('editPrompt') }}</button>
       </div>
       <div class="checks">
-        <label class="check"><input v-model="flags.stroke_order" type="checkbox" />笔触顺序图</label>
-        <label class="check"><input v-model="flags.occlusion_text" type="checkbox" />遮挡序列</label>
-        <label class="check"><input v-model="flags.scene_triplets" type="checkbox" />场景三元组</label>
-        <label class="check"><input v-model="flags.intent_rules" type="checkbox" />意图守则</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('stroke_order') }" /><input v-model="flags.stroke_order" type="checkbox" />{{ t('orderImg') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('occlusion_text') }" /><input v-model="flags.occlusion_text" type="checkbox" />{{ t('occlusion') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('segment_annotation') }" /><input v-model="flags.segment_annotation" type="checkbox" :disabled="!selectedSignature" />{{ t('segmentMark') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('scene_triplets') }" /><input v-model="flags.scene_triplets" type="checkbox" />{{ t('triplets') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('intent_rules') }" /><input v-model="flags.intent_rules" type="checkbox" />{{ t('rules') }}</label>
       </div>
-      <button type="button" class="text-btn" @click="advanced = !advanced">{{ advanced ? '收起' : '更多条件' }}</button>
+      <button type="button" class="text-btn" @click="advanced = !advanced">{{ advanced ? t('less') : t('more') }}</button>
       <div v-if="advanced" class="checks">
-        <label class="check"><input v-model="flags.autoRun" type="checkbox" />松笔自动</label>
-        <label class="check"><input v-model="flags.triplet_depth" type="checkbox" :disabled="!flags.scene_triplets && !flags.scene_overlay" />深度编号</label>
-        <label class="check"><input v-model="flags.scene_overlay" type="checkbox" />场景叠图</label>
-        <label class="check"><input v-model="flags.solid_mask" type="checkbox" />纯色候选</label>
+        <label class="check"><input v-model="flags.autoRun" type="checkbox" />{{ t('autoRun') }}</label>
+        <label class="check"><input v-model="flags.triplet_depth" type="checkbox" :disabled="!flags.scene_triplets && !flags.scene_overlay" />{{ t('depthNo') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('scene_overlay') }" /><input v-model="flags.scene_overlay" type="checkbox" />{{ t('overlay') }}</label>
+        <label class="check"><i class="dot" :style="{ background: conditionColor('solid_mask') }" /><input v-model="flags.solid_mask" type="checkbox" />{{ t('solid') }}</label>
         <label class="check">
-          范围
+          {{ t('scope') }}
           <select v-model="flags.scene_scope">
-            <option value="global">全场景</option>
-            <option value="local">笔触局部</option>
+            <option value="global">{{ t('scopeGlobal') }}</option>
+            <option value="local">{{ t('scopeLocal') }}</option>
           </select>
         </label>
       </div>
-      <p v-if="flags.promptDraft.trim()" class="hint">下次选优会使用已编辑的提示词。</p>
+      <p v-if="flags.promptDraft.trim()" class="hint">{{ t('usingDraft') }}</p>
       <p v-if="vlmError" class="status error">{{ vlmError }}</p>
       <div v-if="vlmResult" class="vlm-result">
-        <p v-if="vlmResult.status === 'parse_error'" class="status notice">模型回复没有通过 JSON 校验，可以打开调试查看原文。</p>
-        <p v-else-if="vlmResult.status === 'single_candidate'" class="status">只有一条候选，未调用模型。</p>
-        <p v-else-if="vlmResult.status === 'no_candidates'" class="status">没有可送审的候选。</p>
+        <p v-if="vlmResult.status === 'parse_error'" class="status notice">{{ t('parseError') }}</p>
+        <p v-else-if="vlmResult.status === 'single_candidate'" class="status">{{ t('singleCandidate') }}</p>
+        <p v-else-if="vlmResult.status === 'no_candidates'" class="status">{{ t('noCandidates') }}</p>
         <div v-else class="top3">
           <button v-for="item in vlmResult.top3" :key="item.signature" type="button" :title="item.reason" @click="selectSignature(item.signature)">
-            {{ item.option }} 候选 {{ item.track_id }}
+            {{ item.option }} {{ t('candidate') }} {{ item.track_id }}
           </button>
         </div>
         <div class="vlm-actions">
-          <button v-if="vlmResult.best_signature" type="button" @click="emit('vlm-apply')">应用首选</button>
-          <button type="button" @click="emit('vlm-debug', vlmResult.debug ? 'raw' : 'prompt')">查看调试详情</button>
+          <button v-if="vlmResult.best_signature" type="button" @click="emit('vlm-apply')">{{ t('applyBest') }}</button>
+          <button type="button" @click="emit('vlm-debug', vlmResult.debug ? 'raw' : 'prompt')">{{ t('debug') }}</button>
         </div>
       </div>
       </template>
     </section>
     <p v-if="notice && !error && !solving" class="status notice">{{ notice }}</p>
-    <p v-if="solving" class="status">正在计算前后关系…</p>
+    <p v-if="solving" class="status">{{ t('solving') }}</p>
     <p v-else-if="error" class="status error">{{ error }}</p>
     <p v-else-if="result?.message" class="status">{{ result.message }}</p>
-    <p v-else-if="!result" class="status">在正视图里画一笔或导入深度候选 JSON。每一段 on 选择一条深度带，例如 0-1、1-2。默认是深度变化最小的一条。</p>
+    <p v-else-if="!result" class="status">{{ t('emptyHint') }}</p>
     <div v-if="result && result.tracks.length" class="sort-row">
-      <span>排序</span>
-      <button type="button" :class="{ active: sortMode === 'geometry' }" @click="sortMode = 'geometry'">几何默认</button>
-      <button type="button" :class="{ active: sortMode === 'vlm' }" :disabled="!vlmResult" @click="sortMode = 'vlm'">VLM 推荐</button>
+      <span>{{ t('sort') }}</span>
+      <button type="button" :class="{ active: sortMode === 'geometry' }" @click="sortMode = 'geometry'">{{ t('sortGeometry') }}</button>
+      <button type="button" :class="{ active: sortMode === 'vlm' }" :disabled="!vlmResult" @click="sortMode = 'vlm'">{{ t('sortVlm') }}</button>
     </div>
     <div v-if="result && result.tracks.length" class="tracks">
       <button
@@ -234,6 +318,18 @@ function onStrokeFileChange(event: Event) {
         <span v-if="badge(track)" class="badge" :class="badge(track)?.kind">{{ badge(track)?.text }}</span>
         <span class="cost">{{ costText(track) }}</span>
       </button>
+    </div>
+    <div v-if="selectedSignature" class="segment-box">
+      <button type="button" class="text-btn" @click="toggleSegments">
+        {{ segmentsOpen ? t('less') : t('segmentList') }}
+      </button>
+      <p v-if="segmentError" class="status error">{{ segmentError }}</p>
+      <ul v-else-if="segmentsOpen" class="segments">
+        <li v-if="segmentBusy">{{ t('solving') }}</li>
+        <li v-for="item in segments" :key="item.step">
+          {{ item.step }}. {{ item.object_name }}，{{ item.relation === 'in_front_of' ? t('inFront') : t('segmentBehind') }}，{{ item.arc_px }}px
+        </li>
+      </ul>
     </div>
     <ul v-if="selectedId" class="legend">
       <li v-for="label in bands" :key="label">
@@ -258,7 +354,7 @@ function onStrokeFileChange(event: Event) {
           />
           <i class="swatch" :style="{ background: offHex(bandColors) }" />
         </label>
-        空白（可跨层）
+        {{ t('blank') }}
       </li>
     </ul>
   </aside>
@@ -387,14 +483,35 @@ h2 {
   padding: 6px 8px;
   font-size: 12px;
 }
-.vlm-actions,
-.checks,
+.vlm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.checks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.check {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sort-row,
 .top3 {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+.sort-row button,
+.top3 button,
+.vlm-actions button {
+  min-width: 4.6rem;
+  text-align: center;
+  white-space: nowrap;
 }
 .vlm button,
 .sort-row button {
@@ -413,6 +530,12 @@ h2 {
   gap: 4px;
   color: #bdbdbd;
   font-size: 12px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
 }
 .text-btn {
   align-self: flex-start;
@@ -509,6 +632,16 @@ h2 {
 .cost {
   color: #9a9a9a;
   font-size: 12px;
+}
+.segment-box {
+  padding: 0 16px 8px;
+}
+.segments {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #c8c8c8;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .legend {
   display: flex;

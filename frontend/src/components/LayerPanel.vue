@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { groupByDepth, insertDepth, joinDepth, stepDepth } from '../depthOrder'
 import type { LayerModel } from '../types'
+import { t } from '../i18n'
 
 const props = defineProps<{
   layers: LayerModel[]
@@ -51,7 +52,7 @@ function onFile(event: Event) {
 function askRemove() {
   const layer = props.layers.find((item) => item.id === props.activeId)
   if (!layer) return
-  if (!window.confirm(`删除「${layer.name}」？`)) return
+  if (!window.confirm(`${t('deleteLayer')} ${layer.name}`)) return
   emit('remove')
 }
 
@@ -97,18 +98,18 @@ function onDropGap(index: number) {
 <template>
   <aside class="panel">
     <header class="panel-title">
-      <h2>深度顺序</h2>
-      <p>1 为最前。拖到一组上即并入该深度，拖到间隙则单独成层。勾选两个图层后可以合并。在「调整」模式里拖动并滚轮缩放。</p>
+      <h2>{{ t('depthOrder') }}</h2>
+      <p>{{ t('depthHelp') }}</p>
       <div class="tools">
-        <button type="button" :disabled="busy" @click="fileInput?.click()">添加图层</button>
-        <button type="button" :disabled="busy || !activeId" @click="askRemove">删除</button>
-        <button type="button" :disabled="busy || checked.length !== 2" @click="emit('merge', checked)">合并</button>
+        <button type="button" :disabled="busy" @click="fileInput?.click()">{{ t('addLayer') }}</button>
+        <button type="button" :disabled="busy || !activeId" @click="askRemove">{{ t('delete') }}</button>
+        <button type="button" :disabled="busy || checked.length !== 2" @click="emit('merge', checked)">{{ t('merge') }}</button>
         <button
           type="button"
           :disabled="busy || !activeId || active?.background"
           @click="activeId && emit('background', activeId)"
         >
-          设为背景
+          {{ t('asBackground') }}
         </button>
         <input ref="fileInput" class="file" type="file" accept="image/png,.png" @change="onFile" />
       </div>
@@ -146,7 +147,7 @@ function onDropGap(index: number) {
           />
         </label>
         <label>
-          缩放%
+          {{ t('scale') }}
           <input
             type="number"
             min="5"
@@ -166,7 +167,7 @@ function onDropGap(index: number) {
         </label>
       </div>
     </header>
-    <div v-if="groups.length === 0" class="empty">场景里还没有图层</div>
+    <div v-if="groups.length === 0" class="empty">{{ t('noLayers') }}</div>
     <div v-else class="groups" @dragend="clearDrop">
       <template v-for="(group, index) in groups" :key="group.depth">
         <div
@@ -182,9 +183,9 @@ function onDropGap(index: number) {
           @drop.stop.prevent="onDropGroup(group.depth)"
         >
           <div class="group-label">
-            <span>深度 {{ group.depth }}</span>
-            <span v-if="group.depth === 1" class="near">最前</span>
-            <span v-if="group.items.some((layer) => layer.background)" class="near">背景</span>
+            <span>{{ t('depth') }} {{ group.depth }}</span>
+            <span v-if="group.depth === 1" class="near">{{ t('front') }}</span>
+            <span v-if="group.items.some((layer) => layer.background)" class="near">{{ t('background') }}</span>
           </div>
           <article
             v-for="layer in group.items"
@@ -208,26 +209,26 @@ function onDropGap(index: number) {
                   :disabled="layer.background"
                   @change="toggle(layer.id)"
                 />
-                合并
+                {{ t('merge') }}
               </label>
-              <strong>{{ layer.name }}{{ layer.background ? ' · 背景' : '' }}</strong>
+              <strong>{{ layer.name }}{{ layer.background ? ` · ${t('background')}` : '' }}</strong>
               <div class="steps">
                 <button type="button" @click.stop="emit('toggleVisible', layer.id)">
-                  {{ layer.visible ? '隐藏' : '显示' }}
+                  {{ layer.visible ? t('hide') : t('show') }}
                 </button>
                 <button
                   type="button"
                   :disabled="layer.background"
                   @click.stop="emit('reorder', stepDepth(layers, layer.id, 'nearer'))"
                 >
-                  更近
+                  {{ t('nearer') }}
                 </button>
                 <button
                   type="button"
                   :disabled="layer.background"
                   @click.stop="emit('reorder', stepDepth(layers, layer.id, 'farther'))"
                 >
-                  更远
+                  {{ t('farther') }}
                 </button>
               </div>
             </div>
@@ -274,6 +275,7 @@ p {
   border: 1px solid #2e2e2e;
   border-radius: 8px;
   background: #222;
+  overflow: hidden;
 }
 .group.dropping {
   border-color: #f0a202;
@@ -290,11 +292,12 @@ p {
 }
 .layer {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   margin: 6px;
   padding: 6px;
   border-radius: 6px;
   cursor: grab;
+  min-width: 0;
 }
 .layer.active {
   background: #2c2618;
@@ -328,17 +331,23 @@ p {
 }
 .meta {
   display: flex;
+  flex: 1;
   flex-direction: column;
   justify-content: space-between;
+  gap: 4px;
   min-width: 0;
 }
 .meta strong {
+  overflow: hidden;
   font-size: 13px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .steps {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
 }
 button {
   border: 1px solid #3d3d3d;
@@ -362,6 +371,18 @@ button:disabled {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
+}
+.tools button {
+  min-width: 4.4rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.steps button {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  text-align: center;
+  white-space: nowrap;
 }
 .transform {
   display: grid;

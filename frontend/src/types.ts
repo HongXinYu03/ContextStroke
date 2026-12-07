@@ -157,10 +157,25 @@ export type VlmFlags = {
   scene_overlay: boolean
   solid_mask: boolean
   intent_rules: boolean
+  segment_annotation: boolean
   autoRun: boolean
   usePromptDraft: boolean
   promptDraft: string
+  promptBlocks: PromptBlock[]
   promptSeed: number | null
+}
+
+export type PromptBlock = {
+  condition: string
+  title: string
+  text: string
+}
+
+export type SegmentRecord = {
+  step: number
+  object_name: string
+  relation: 'in_front_of' | 'behind'
+  arc_px: number
 }
 
 export type VlmConditionMeta = {
@@ -211,6 +226,7 @@ export type VlmDebugImage = {
   url: string
   width: number
   height: number
+  condition?: string
 }
 
 export type VlmSelectResult = {
@@ -239,6 +255,8 @@ export type VlmSelectResult = {
     option_to_signature: Record<string, string>
     images: VlmDebugImage[]
     prompt: string
+    blocks?: PromptBlock[]
+    prompt_overridden?: boolean
     thinking: string | null
     raw_response: string
     parsed_json: unknown

@@ -15,7 +15,8 @@ from .assemble import assemble
 from .client import VlmUpstreamError, chat_completion
 from .debug_store import debug_store
 from .parser import parse_selection
-from .render import track_signature
+from .render import png_bytes, render_segment_annotation, track_signature
+from . import config as vlm_config
 from .types import SelectConditions
 
 
@@ -27,6 +28,7 @@ async def select_best(
     *,
     seed: int | None = None,
     max_candidates: int | None = None,
+    annotation_signature: str | None = None,
     chat=None,
 ) -> dict:
     started = time.perf_counter()
@@ -73,6 +75,7 @@ async def select_best(
         conditions,
         seed=chosen_seed,
         max_candidates=max_candidates,
+        annotation_signature=annotation_signature,
     )
     render_ms = int((time.perf_counter() - render_started) * 1000)
     if package.evaluated_candidates < 1:
@@ -126,10 +129,13 @@ async def select_best(
                     "url": f"/api/vlm/runs/{run_id}/images/{index}",
                     "width": image.width,
                     "height": image.height,
+                    "condition": image.condition,
                 }
                 for index, image in enumerate(package.images)
             ],
             "prompt": package.prompt,
+            "blocks": package.prompt_blocks,
+            "prompt_overridden": package.prompt_overridden,
             "thinking": parsed["thinking"],
             "raw_response": parsed["raw_response"],
             "parsed_json": parsed["parsed_json"],
@@ -146,6 +152,7 @@ async def preview_prompt(
     *,
     seed: int | None = None,
     max_candidates: int | None = None,
+    annotation_signature: str | None = None,
 ) -> dict:
     """Compose the prompt for the current stroke without loading the model."""
     try:
@@ -166,13 +173,31 @@ async def preview_prompt(
         seed=chosen_seed,
         max_candidates=max_candidates,
         render_images=False,
+        annotation_signature=annotation_signature,
     )
     return {
         "prompt": package.prompt,
+        "blocks": package.prompt_blocks,
         "seed": package.seed,
         "option_to_track_id": package.option_to_track_id,
         "message": "",
     }
+
+
+def build_segment_annotation(scene_id: str, depths: dict[str, int] | None, stroke: list, signature: str) -> dict:
+    if not signature:
+        raise ValueError("请先选中一条深度候选，再导出分段标注。")
+    try:
+        scene = apply_depths(load_scene(scene_id), depths)
+    except FileNotFoundError as error:
+        raise FileNotFoundError("找不到场景") from error
+    tracks = solve(scene, stroke).get("tracks") or []
+    track = next((item for item in tracks if track_signature(item) == signature), None)
+    if track is None:
+        raise ValueError("没有匹配的深度候选，请重新选择后再导出。")
+    image, segments, text = render_segment_annotation(scene, track, max_side=vlm_config.ref_max_side())
+    payload = png_bytes(image)
+    return {"png": payload, "segments": segments, "text": text, "width": image.width, "height": image.height}
 
 
 def _short(status: str, scene_id: str, conditions: SelectConditions, message: str, solve_ms: int, started: float) -> dict:
@@ -214,5 +239,6 @@ def _condition_payload(conditions: SelectConditions) -> dict:
         "scene_overlay": conditions.scene_overlay,
         "solid_mask": conditions.solid_mask,
         "intent_rules": conditions.intent_rules,
+        "segment_annotation": conditions.segment_annotation,
         "prompt_override": bool(conditions.prompt_override.strip()),
     }

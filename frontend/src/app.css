@@ -3,6 +3,184 @@
   font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
+:root[data-theme='day'] {
+  color-scheme: light;
+}
+
+:root[data-theme='day'] .app,
+:root[data-theme='day'] .panel,
+:root[data-theme='day'] .graph-panel,
+:root[data-theme='day'] .drawer,
+:root[data-theme='day'] .modal {
+  background: #fffdf8 !important;
+  color: #1c1915 !important;
+}
+
+:root[data-theme='day'] .topbar,
+:root[data-theme='day'] .banner {
+  background: #fff !important;
+  color: #1c1915 !important;
+  border-color: #e6dfd4 !important;
+}
+
+:root[data-theme='day'] .modes,
+:root[data-theme='day'] .tabs,
+:root[data-theme='day'] .pref-switch,
+:root[data-theme='day'] .vlm,
+:root[data-theme='day'] .overview,
+:root[data-theme='day'] .node-card,
+:root[data-theme='day'] .edge-row,
+:root[data-theme='day'] .group,
+:root[data-theme='day'] .png-menu,
+:root[data-theme='day'] .frame,
+:root[data-theme='day'] .card,
+:root[data-theme='day'] pre {
+  background: #fff !important;
+  color: #1c1915 !important;
+  border-color: #e6dfd4 !important;
+}
+
+:root[data-theme='day'] .modes button,
+:root[data-theme='day'] .border-toggle,
+:root[data-theme='day'] .vlm-pill,
+:root[data-theme='day'] .scene-tools button,
+:root[data-theme='day'] .panel button,
+:root[data-theme='day'] .graph-panel button,
+:root[data-theme='day'] .drawer button,
+:root[data-theme='day'] .layer button,
+:root[data-theme='day'] .tools button,
+:root[data-theme='day'] .steps button {
+  background: #fff !important;
+  color: #1c1915 !important;
+  border-color: #ddd4c6 !important;
+}
+
+:root[data-theme='day'] .modes button.active,
+:root[data-theme='day'] .tabs button.active,
+:root[data-theme='day'] .pref-switch button.active,
+:root[data-theme='day'] .primary,
+:root[data-theme='day'] .border-toggle.active {
+  background: #f0a202 !important;
+  color: #1a1408 !important;
+  border-color: #f0a202 !important;
+}
+
+:root[data-theme='day'] input:not([type='color']):not([type='checkbox']):not([type='file']),
+:root[data-theme='day'] textarea,
+:root[data-theme='day'] select {
+  background: #fff !important;
+  color: #1c1915 !important;
+  border-color: #ddd4c6 !important;
+}
+
+:root[data-theme='day'] .status,
+:root[data-theme='day'] .hint,
+:root[data-theme='day'] .sub,
+:root[data-theme='day'] .coords,
+:root[data-theme='day'] .edge-meta,
+:root[data-theme='day'] .stat-label,
+:root[data-theme='day'] .mpp-label {
+  color: #6d655c !important;
+}
+
+:root[data-theme='day'] .right-pane,
+:root[data-theme='day'] .right-tabs,
+:root[data-theme='day'] .viewport {
+  background: #f4f0e8 !important;
+  color: #1c1915 !important;
+  border-color: #e6dfd4 !important;
+}
+
+:root[data-theme='day'] .right-tabs button {
+  background: transparent !important;
+  color: #6d655c !important;
+}
+
+:root[data-theme='day'] .right-tabs button.active {
+  background: #fff8ea !important;
+  color: #8a5a00 !important;
+  border-bottom-color: #f0a202 !important;
+}
+
+:root[data-theme='day'] .tab-badge,
+:root[data-theme='day'] .check-pill,
+:root[data-theme='day'] .source-tag {
+  background: #efe6d6 !important;
+  color: #1c1915 !important;
+}
+
+:root[data-theme='day'] .right-tabs button.active .tab-badge {
+  background: #f0a202 !important;
+  color: #1a1408 !important;
+}
+
+:root[data-theme='day'] .source-tag.manual {
+  background: #fff1cc !important;
+  color: #8a5a00 !important;
+}
+
+:root[data-theme='day'] .source-tag.derived {
+  background: #e5f6f4 !important;
+  color: #0f6e68 !important;
+}
+
+:root[data-theme='day'] .stats strong,
+:root[data-theme='day'] .ep,
+:root[data-theme='day'] .node-title {
+  color: #1c1915 !important;
+}
+
+:root[data-theme='day'] .stats .occ strong {
+  color: #c24141 !important;
+}
+
+:root[data-theme='day'] .viewport .hint {
+  background: rgb(255 253 248 / 90%) !important;
+  color: #1c1915 !important;
+}
+
+.pref-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  width: 4.6rem;
+  flex: 0 0 4.6rem;
+  padding: 2px;
+  border-radius: 8px;
+  background: #2a2a2a;
+}
+
+.pref-switch button {
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #d5d5d5;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+  cursor: pointer;
+}
+
+.pref-switch button.active {
+  background: #f0a202;
+  color: #1a1a1a;
+}
+
+.modes button,
+.border-toggle,
+.view-switch button {
+  min-width: 4.6rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.scene-menu-btn {
+  min-width: 4.6rem;
+  text-align: center;
+}
+
 * {
   box-sizing: border-box;
 }

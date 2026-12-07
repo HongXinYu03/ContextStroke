@@ -11,6 +11,8 @@ import type {
   StrokePoint,
   Track,
   UnmatchedAnnotation,
+  SegmentRecord,
+  PromptBlock,
   VlmFlags,
   VlmSelectResult,
   VlmStatus,
@@ -383,9 +385,27 @@ export async function fetchVlmStatus(): Promise<VlmStatus> {
   return request<VlmStatus>('/api/vlm/status')
 }
 
+export async function fetchSegmentAnnotation(body: {
+  scene: string
+  depths: Record<string, number>
+  stroke: number[][]
+  signature: string
+}): Promise<{ text: string; segments: SegmentRecord[]; png_base64: string }> {
+  return request('/api/vlm/segment-annotation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, format: 'json' }),
+  })
+}
+
 export async function previewVlmPrompt(
-  body: { scene: string; depths: Record<string, number>; stroke: number[][] } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptSeed'>,
-): Promise<{ prompt: string; seed: number | null; message: string }> {
+  body: {
+    scene: string
+    depths: Record<string, number>
+    stroke: number[][]
+    annotation_signature?: string | null
+  } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptBlocks' | 'promptSeed'>,
+): Promise<{ prompt: string; blocks?: PromptBlock[]; seed: number | null; message: string }> {
   return request('/api/vlm/preview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -400,7 +420,8 @@ export async function selectCandidateWithVlm(
     stroke: number[][]
     seed?: number | null
     prompt_override?: string
-  } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptSeed'>,
+    annotation_signature?: string | null
+  } & Omit<VlmFlags, 'autoRun' | 'usePromptDraft' | 'promptDraft' | 'promptBlocks' | 'promptSeed'>,
   signal?: AbortSignal,
 ): Promise<VlmSelectResult> {
   return request<VlmSelectResult>('/api/vlm/select', {

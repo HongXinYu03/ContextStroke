@@ -16,6 +16,7 @@ import {
   metricSourceLabel,
 } from '../graphUtils'
 import type { GraphEdgeFilter, GraphNode, LayerModel, SceneGraph, Track, ViewMode } from '../types'
+import { locale, t, themeName } from '../i18n'
 
 export type ExportPngMode =
   | 'occlude'
@@ -30,7 +31,13 @@ export type ExportPngMode =
 
 const PLANE_WIDTH = 6
 const SPACING = 0.42
-const DEFAULT_SCENE_BG = 0x141414
+const NIGHT_SCENE_BG = 0x141414
+const DAY_SCENE_BG = 0xf4f0e8
+
+function viewportBackground(useMask: boolean): number | string {
+  if (useMask) return MASK_BG_HEX
+  return themeName.value === 'day' ? DAY_SCENE_BG : NIGHT_SCENE_BG
+}
 
 type LineStyle = {
   depthTest: boolean
@@ -71,7 +78,7 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
-const hint = ref('在画面上拖动绘制')
+const hint = ref(t('drawHint'))
 const graphBounds = computed(() => depthBounds(props.graph))
 const labelRefs = new Map<string, HTMLElement>()
 
@@ -160,12 +167,22 @@ function frameFront(message: string) {
 }
 
 function frameDraw() {
-  frameFront('在画面上拖动绘制')
+  frameFront(t('drawHint'))
 }
 
 function frameEdit() {
-  frameFront('拖动选中图层移动，滚轮缩放')
+  frameFront(t('editHint'))
 }
+
+watch(locale, () => {
+  if (props.mode === 'edit') frameEdit()
+  else if (props.mode === 'draw') frameDraw()
+})
+
+watch(themeName, () => {
+  if (!scene) return
+  scene.background = new THREE.Color(viewportBackground(props.showSolidMask))
+})
 
 function resetToDrawView() {
   if (!camera || !controls) return
@@ -278,7 +295,7 @@ function createSolidMaskMaterial(map: THREE.Texture | null, hex: string): THREE.
 
 function applyPlaneMaterials(useMask: boolean) {
   if (!scene) return
-  scene.background = new THREE.Color(useMask ? MASK_BG_HEX : DEFAULT_SCENE_BG)
+  scene.background = new THREE.Color(viewportBackground(useMask))
   if (!useMask) {
     for (const record of records.values()) {
       record.mesh.material = record.origMaterial
@@ -1216,7 +1233,7 @@ function init() {
   const element = host.value
   if (!element) return
   scene = new THREE.Scene()
-  scene.background = new THREE.Color(0x141414)
+  scene.background = new THREE.Color(viewportBackground(false))
   camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 200)
   renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))

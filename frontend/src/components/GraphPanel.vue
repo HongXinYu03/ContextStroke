@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { depthBounds, depthColorHex, edgeVectorFrom, metricSourceLabel } from '../graphUtils'
+import { depthBounds, depthColorHex, edgeVectorFrom } from '../graphUtils'
+import { t } from '../i18n'
 import type { GraphEdge, GraphNode, SceneGraph } from '../types'
 
 const props = defineProps<{
@@ -44,7 +45,13 @@ const occludedCount = computed(
   () => props.graph?.edges.filter((edge) => edge.occlusion.occluded).length ?? 0,
 )
 
-const mppSourceText = computed(() => metricSourceLabel(props.graph?.metersPerPixelSource ?? ''))
+function sourceLabel(source: string | null | undefined): string {
+  if (source === 'manual') return t('manual')
+  if (source === 'estimated') return t('estimated')
+  if (source === 'mixed') return t('mixed')
+  if (source === 'derived') return t('derived')
+  return t('none')
+}
 
 watch(
   () => props.graph?.metersPerPixel,
@@ -121,8 +128,8 @@ function metricInputValue(node: GraphNode, dim: 'width' | 'height'): string {
 function metricPlaceholder(node: GraphNode, dim: 'width' | 'height'): string {
   const val = dim === 'width' ? node.metric.width : node.metric.height
   const source = dim === 'width' ? node.metric.widthSource : node.metric.heightSource
-  if (source === 'estimated' && val !== null) return `${Number(val.toFixed(2))} (估算)`
-  return '未填'
+  if (source === 'estimated' && val !== null) return `${Number(val.toFixed(2))}`
+  return t('unset')
 }
 
 type EdgeRow = {
@@ -155,14 +162,14 @@ const filteredEdges = computed<EdgeRow[]>(() => {
     let occKind: EdgeRow['occKind'] = 'none'
     if (edge.occlusion.occluded) {
       if (edge.occlusion.occluder === fromId) {
-        occBadge = `挡住 · ${pct}%`
+        occBadge = `${t('blocks')} ${pct}%`
         occKind = 'occludes'
       } else {
-        occBadge = `被挡 · ${pct}%`
+        occBadge = `${t('behind')} ${pct}%`
         occKind = 'occluded'
       }
     } else if (edge.occlusion.coplanarOverlap) {
-      occBadge = `共面 · ${pct}%`
+      occBadge = `${t('flat')} ${pct}%`
       occKind = 'coplanar'
     }
 
@@ -184,20 +191,20 @@ const filteredEdges = computed<EdgeRow[]>(() => {
 
 <template>
   <section class="graph-panel">
-    <p v-if="loading && !graph" class="status">正在构建场景图…</p>
+    <p v-if="loading && !graph" class="status">{{ t('graphLoading') }}</p>
     <p v-else-if="error" class="status error">{{ error }}</p>
     <template v-else-if="graph">
       <!-- Overview -->
       <div class="overview">
         <div class="stats">
-          <span><strong>{{ graph.nodes.length }}</strong> 实例</span>
-          <span><strong>{{ graph.edges.length }}</strong> 边</span>
-          <span class="occ"><strong>{{ occludedCount }}</strong> 遮挡</span>
+          <span><strong>{{ graph.nodes.length }}</strong> {{ t('instances') }}</span>
+          <span><strong>{{ graph.edges.length }}</strong> {{ t('edgesCount') }}</span>
+          <span class="occ"><strong>{{ occludedCount }}</strong> {{ t('occlusions') }}</span>
         </div>
         <div class="mpp-row">
           <label class="mpp-label">
-            <span>米 / 像素</span>
-            <span class="source-tag" :class="graph.metersPerPixelSource ?? 'none'">{{ mppSourceText }}</span>
+            <span>{{ t('metersPerPx') }}</span>
+            <span class="source-tag" :class="graph.metersPerPixelSource ?? 'none'">{{ sourceLabel(graph.metersPerPixelSource) }}</span>
           </label>
           <div class="mpp-controls">
             <input
@@ -215,7 +222,7 @@ const filteredEdges = computed<EdgeRow[]>(() => {
               title="清除手填值，恢复自动推算"
               @click="clearMpp"
             >
-              自动
+              {{ t('auto') }}
             </button>
           </div>
         </div>
@@ -229,8 +236,8 @@ const filteredEdges = computed<EdgeRow[]>(() => {
 
       <!-- Nodes List -->
       <div class="section-head">
-        <h3>实例节点</h3>
-        <button v-if="activeNodeId" type="button" class="mini-btn" @click="emit('select-node', null)">取消选中</button>
+        <h3>{{ t('nodes') }}</h3>
+        <button v-if="activeNodeId" type="button" class="mini-btn" @click="emit('select-node', null)">{{ t('clearSelection') }}</button>
       </div>
       <div class="nodes-list">
         <div
@@ -257,13 +264,13 @@ const filteredEdges = computed<EdgeRow[]>(() => {
               class="cat-input"
               type="text"
               :value="node.category"
-              placeholder="类别"
+              :placeholder="t('category')"
               aria-label="实例类别"
               @blur="commitCategory(node, $event)"
               @keydown.enter="($event.target as HTMLInputElement).blur()"
             />
             <label class="metric-field">
-              <span>宽m</span>
+              <span>{{ t('widthM') }}</span>
               <input
                 type="text"
                 inputmode="decimal"
@@ -275,7 +282,7 @@ const filteredEdges = computed<EdgeRow[]>(() => {
               />
             </label>
             <label class="metric-field">
-              <span>高m</span>
+              <span>{{ t('heightM') }}</span>
               <input
                 type="text"
                 inputmode="decimal"
@@ -292,20 +299,20 @@ const filteredEdges = computed<EdgeRow[]>(() => {
 
       <!-- Edges List -->
       <div class="section-head edges-head">
-        <h3>空间关系 ({{ filteredEdges.length }})</h3>
+        <h3>{{ t('relations') }} ({{ filteredEdges.length }})</h3>
         <div class="edge-filters">
           <label class="check-pill">
             <input v-model="onlySelectedEdges" type="checkbox" :disabled="!activeNodeId" />
-            <span>选中相关</span>
+            <span>{{ t('relatedOnly') }}</span>
           </label>
           <label class="check-pill">
             <input v-model="onlyOccludedEdges" type="checkbox" />
-            <span>仅遮挡</span>
+            <span>{{ t('occlusionOnly') }}</span>
           </label>
         </div>
       </div>
       <div class="edges-list">
-        <p v-if="filteredEdges.length === 0" class="empty-edges">没有符合条件的边。</p>
+        <p v-if="filteredEdges.length === 0" class="empty-edges">{{ t('noEdges') }}</p>
         <div
           v-for="row in filteredEdges"
           :key="row.edge.id"
@@ -322,7 +329,7 @@ const filteredEdges = computed<EdgeRow[]>(() => {
           </div>
           <div class="edge-meta">
             <span>{{ row.direction }} · {{ row.angleDeg.toFixed(0) }}° · d={{ row.distance.toFixed(2) }}</span>
-            <span>Δ深度 {{ row.depthDelta > 0 ? `+${row.depthDelta}` : row.depthDelta }}</span>
+            <span>{{ t('depthDelta') }} {{ row.depthDelta > 0 ? `+${row.depthDelta}` : row.depthDelta }}</span>
           </div>
         </div>
       </div>

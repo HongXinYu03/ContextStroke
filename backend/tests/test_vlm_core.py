@@ -11,7 +11,13 @@ from contextstroke.algorithm.solve import solve
 from contextstroke.vlm.assemble import assemble, candidate_budget
 from contextstroke.vlm.debug_store import DebugStore
 from contextstroke.vlm.parser import parse_selection
-from contextstroke.vlm.render import compute_occlusion_summary, png_bytes, render_candidate, track_signature
+from contextstroke.vlm.render import (
+    compute_occlusion_summary,
+    png_bytes,
+    render_candidate,
+    render_segment_annotation,
+    track_signature,
+)
 from contextstroke.vlm.types import SelectConditions
 
 
@@ -112,12 +118,56 @@ def test_prompt_blocks_follow_flags(monkeypatch):
     assert any("笔触顺序图" in image.label for image in full.images)
     assert any("场景关系叠图" in image.label for image in full.images)
     assert "从桌子后方绕过" in full.prompt
+    assert {block["condition"] for block in full.prompt_blocks} >= {
+        "base",
+        "user_intent",
+        "stroke_order",
+        "occlusion_text",
+        "scene_triplets",
+        "solid_mask",
+        "intent_rules",
+    }
+    assert full.images[0].condition == "base"
+    assert any(image.condition == "stroke_order" for image in full.images)
+    assert any(image.condition == "scene_overlay" for image in full.images)
+    assert full.images[-1].condition == "solid_mask"
+    assert not full.prompt_overridden
     sheet = Image.open(io.BytesIO(full.images[-1].png))
     assert sheet.width > 640
     assert full.option_to_track_id
     assert set(full.option_to_signature) == set(full.option_to_track_id)
     for option, track_id in full.option_to_track_id.items():
         assert full.option_to_signature[option] == full.signatures_by_track_id[track_id]
+
+
+def test_segment_annotation_marks_front_or_behind(monkeypatch):
+    scene = _blocks(monkeypatch)
+    stroke = [[660, 112], [520, 300], [300, 320]]
+    tracks = solve(scene, stroke)["tracks"]
+    image, segments, text = render_segment_annotation(scene, tracks[0], max_side=640)
+    assert image.width <= 640 and image.height <= 640
+    pixels = np.asarray(image)
+    green = (pixels[:, :, 1] > 140) & (pixels[:, :, 0] < 140)
+    red = (pixels[:, :, 0] > 180) & (pixels[:, :, 1] < 120)
+    assert int(green.sum() + red.sum()) > 10
+    assert segments
+    assert segments[0]["step"] == 1
+    assert text.startswith("1. ")
+    assert segments[0]["object_name"] in text
+    bare = assemble(scene, stroke, tracks, SelectConditions(), seed=1, render_images=False)
+    assert "分段标注" not in bare.prompt
+    marked = assemble(
+        scene,
+        stroke,
+        tracks,
+        SelectConditions(segment_annotation=True),
+        seed=1,
+        render_images=False,
+        annotation_signature=track_signature(tracks[0]),
+    )
+    assert "当前选中读法的分段标注" in marked.prompt
+    assert "1. " in marked.prompt
+    assert any(block["condition"] == "segment_annotation" for block in marked.prompt_blocks)
 
 
 def test_prompt_override_replaces_composed_text(monkeypatch):
@@ -132,6 +182,8 @@ def test_prompt_override_replaces_composed_text(monkeypatch):
         render_images=False,
     )
     assert package.prompt == "只使用这一段自定义提示词。"
+    assert package.prompt_overridden
+    assert package.prompt_blocks
     assert package.option_to_track_id
 
 

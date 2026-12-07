@@ -42,7 +42,7 @@ from contextstroke.algorithm.solve import solve
 from contextstroke.vlm import config as vlm_config
 from contextstroke.vlm.client import VlmUpstreamError, list_models, model_is_loaded
 from contextstroke.vlm.prompts import CONDITION_FIELDS, PRESETS
-from contextstroke.vlm.service import preview_prompt, select_best
+from contextstroke.vlm.service import build_segment_annotation, preview_prompt, select_best
 from contextstroke.vlm.debug_store import debug_store
 from contextstroke.vlm.types import SelectConditions
 
@@ -408,6 +408,8 @@ class VlmSelectRequest(BaseModel):
     scene_overlay: bool = False
     solid_mask: bool = False
     intent_rules: bool = False
+    segment_annotation: bool = False
+    annotation_signature: str | None = None
     prompt_override: str = ""
     seed: int | None = None
     max_candidates: int | None = Field(default=None, ge=1, le=256)
@@ -438,6 +440,7 @@ def _vlm_conditions(body: VlmSelectRequest) -> SelectConditions:
         scene_overlay=body.scene_overlay,
         solid_mask=body.solid_mask,
         intent_rules=body.intent_rules,
+        segment_annotation=body.segment_annotation,
         prompt_override=body.prompt_override,
     )
 
@@ -489,11 +492,58 @@ async def post_vlm_preview(body: VlmSelectRequest) -> dict:
             _vlm_conditions(body),
             seed=body.seed,
             max_candidates=body.max_candidates,
+            annotation_signature=body.annotation_signature,
         )
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="找不到场景") from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+class SegmentAnnotationRequest(BaseModel):
+    scene: str
+    depths: dict[str, int] | None = None
+    stroke: list[list[float]] = Field(min_length=0)
+    signature: str = ""
+    format: Literal["png", "json"] = "png"
+
+    @field_validator("depths")
+    @classmethod
+    def depths_are_positive(cls, value: dict[str, int] | None) -> dict[str, int] | None:
+        return _check_depths(value)
+
+    @field_validator("stroke")
+    @classmethod
+    def stroke_points(cls, value: list[list[float]]) -> list[list[float]]:
+        for point in value:
+            if len(point) != 2 or not all(math.isfinite(item) for item in point):
+                raise ValueError("笔触点必须是有限的二维坐标")
+        return value
+
+
+@app.post("/api/vlm/segment-annotation", response_model=None)
+async def post_segment_annotation(body: SegmentAnnotationRequest) -> dict | Response:
+    try:
+        payload = await asyncio.to_thread(
+            build_segment_annotation, body.scene, body.depths, body.stroke, body.signature
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="找不到场景") from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if body.format == "json":
+        return {
+            "text": payload["text"],
+            "segments": payload["segments"],
+            "width": payload["width"],
+            "height": payload["height"],
+            "png_base64": base64.b64encode(payload["png"]).decode("ascii"),
+        }
+    return Response(
+        content=payload["png"],
+        media_type="image/png",
+        headers={"Content-Disposition": "attachment; filename=segment-annotation.png"},
+    )
 
 
 @app.post("/api/vlm/select")
@@ -508,6 +558,7 @@ async def post_vlm_select(body: VlmSelectRequest, request: Request) -> dict:
             _vlm_conditions(body),
             seed=body.seed,
             max_candidates=body.max_candidates,
+            annotation_signature=body.annotation_signature,
         )
     )
     while not task.done():
